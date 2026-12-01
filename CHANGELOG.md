@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- `--embed [--model ALIAS]`: in-process JSONL query/document vectors for
+  external indexes. Emits a model signature and vector width first, applies
+  role prompts in rogo, flushes each response, and continues after bad lines.
+  Loads the model once, uses no index or query daemon, and exits 0 on stdin EOF.
+
 ## 2.2.0 - 2026-11-03
 
 ### Changed

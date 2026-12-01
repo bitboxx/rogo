@@ -113,7 +113,10 @@ mod tests {
         }
 
         fn embed_documents(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-            Ok(texts.iter().map(|text| vec![2.0, text.len() as f32]).collect())
+            Ok(texts
+                .iter()
+                .map(|text| vec![2.0, text.len() as f32])
+                .collect())
         }
     }
 
@@ -132,11 +135,14 @@ mod tests {
         let output = responses(
             b"{\"role\":\"query\",\"texts\":[\"abc\",\"x\"]}\r\n{\"role\":\"document\",\"texts\":[\"x\",\"abcd\"]}",
         );
-        assert_eq!(output, vec![
-            json!({"signature": "model-signature", "dims": 2}),
-            json!({"vectors": [[1.0, 3.0], [1.0, 1.0]]}),
-            json!({"vectors": [[2.0, 1.0], [2.0, 4.0]]}),
-        ]);
+        assert_eq!(
+            output,
+            vec![
+                json!({"signature": "model-signature", "dims": 2}),
+                json!({"vectors": [[1.0, 3.0], [1.0, 1.0]]}),
+                json!({"vectors": [[2.0, 1.0], [2.0, 4.0]]}),
+            ]
+        );
     }
 
     #[test]
@@ -156,7 +162,11 @@ mod tests {
     #[test]
     fn eof_and_empty_batches() {
         assert_eq!(responses(b"").len(), 1);
-        let output = responses(b"{\"role\":\"query\",\"texts\":[]}\n{\"role\":\"document\",\"texts\":[]}\n");
-        assert_eq!(output[1..], [json!({"vectors": []}), json!({"vectors": []})]);
+        let output =
+            responses(b"{\"role\":\"query\",\"texts\":[]}\n{\"role\":\"document\",\"texts\":[]}\n");
+        assert_eq!(
+            output[1..],
+            [json!({"vectors": []}), json!({"vectors": []})]
+        );
     }
 }

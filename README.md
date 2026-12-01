@@ -145,6 +145,26 @@ progress or banners on stderr). A search takes the paths to search as
 arguments after the query; the default is the current directory, and a
 subdirectory or single file searches within the index of the tree above it.
 
+## Embedding mode
+
+`rogo --embed [--model ALIAS]` loads one model in the process (default:
+gemma-q4), without an index or query daemon. It reads JSON lines from stdin
+and writes JSON lines to stdout. The first output is
+`{"signature":"<models::signature>","dims":768}` (width depends on the model).
+Compare vectors only when both signature and width match.
+
+Each input line is `{"role":"query","texts":["how to keep beans fresh"]}`
+or `{"role":"document","texts":["Keep beans in an airtight container."]}`.
+The response is `{"vectors":[[...]]}`, one unit vector per text, in input
+order. rogo applies the model's role prompt; callers send bare text.
+Documents use the existing batch embedder; queries use its single-query
+context. No chunking is performed; the embedder's context limit still applies.
+
+Every response is flushed immediately. A malformed line or embedding failure
+returns `{"error":"..."}` for that line and processing continues. Empty
+`texts` returns `{"vectors":[]}`. Closing stdin exits 0; startup and I/O
+failures exit nonzero. Diagnostics stay on stderr.
+
 ## JSONL output
 
 `--jsonl` prints one JSON object per result:
