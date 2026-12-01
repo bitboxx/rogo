@@ -17,6 +17,12 @@
 //! in the process instead. Indexing never uses it — it embeds documents in
 //! the process that runs `--index`.
 //!
+//! `--embed` streams JSONL vectors without an index or daemon. It loads one
+//! model, emits `{"signature": "...", "dims": N}`, then answers each
+//! `{"role": "query" | "document", "texts": [...]}` with `{"vectors": [...]}`
+//! or `{"error": "..."}`. Prompts stay in `embed`; each line is flushed,
+//! bad requests do not end the stream, and stdin EOF exits successfully.
+//!
 //! A build with the `embedded-model` feature carries one GGUF inside the
 //! binary (build.rs reads `ROGO_EMBED_GGUF` and `ROGO_EMBED_ALIAS`) and that
 //! alias becomes the build's default model. `models::gguf_path` then writes
@@ -34,6 +40,7 @@ mod corpus;
 #[cfg(unix)]
 mod daemon;
 mod embed;
+mod embed_stream;
 mod grep;
 mod index;
 mod models;
@@ -72,6 +79,9 @@ struct Cli {
     /// Plain regex search (the default).
     #[arg(long, group = "mode")]
     regex: bool,
+    /// Stream query and document vectors as JSON lines on stdin/stdout.
+    #[arg(long, groups = ["mode", "command"])]
+    embed: bool,
 
     // Ranked search
     /// A keyword for the lexical method, matched as a phrase; repeatable. Replaces the query there.
@@ -157,7 +167,7 @@ struct Cli {
     /// `--status` as JSON on stdout.
     #[arg(long = "status-json", group = "command")]
     status_json: bool,
-    /// Embedding model alias for --index (default: the index's own, else gemma-q4).
+    /// Embedding model alias for --index or --embed (default: gemma-q4, or the index's own).
     #[arg(long, value_name = "ALIAS")]
     model: Option<String>,
 
@@ -217,6 +227,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     #[cfg(unix)]
     if let Some(alias) = &cli.daemon_socket {
         println!("{}", daemon::socket_path(alias).display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if cli.embed {
+        embed_stream::run(cli.model.as_deref())?;
         return Ok(ExitCode::SUCCESS);
     }
 
