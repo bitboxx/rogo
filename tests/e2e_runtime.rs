@@ -22,8 +22,14 @@ fn runtime_corpus() -> Corpus {
 /// The gemma-q4 GGUF the cache holds, in the layout hf-hub leaves it in.
 fn cached_gguf() -> PathBuf {
     let home = PathBuf::from(std::env::var("HOME").expect("HOME is set"));
-    let snapshots = home
-        .join(".cache/rogo/models")
+    let cache = home.join(".cache/rogo/models");
+    // Resolve an absolute cache symlink before constructing the trial target:
+    // macOS /.vol aliases work for reads but not as symlink targets/realpath.
+    let cache = std::fs::read_link(&cache)
+        .ok()
+        .filter(|target| target.is_absolute())
+        .unwrap_or(cache);
+    let snapshots = cache
         .join("models--ggml-org--embeddinggemma-300M-qat-q4_0-GGUF")
         .join("snapshots");
     std::fs::read_dir(&snapshots)
@@ -32,6 +38,9 @@ fn cached_gguf() -> PathBuf {
         .map(|rev| rev.path().join("embeddinggemma-300M-qat-Q4_0.gguf"))
         .find(|path| path.is_file())
         .expect("the gemma-q4 GGUF in the cache")
+        // A macOS /.vol HOME alias works for reads but not as a symlink target.
+        .canonicalize()
+        .expect("canonical model path for the trial symlink")
 }
 
 /// A replaced `ROGO_GGUF_FILE` must not keep the old daemon's socket key, and

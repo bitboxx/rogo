@@ -277,6 +277,8 @@ fn context_params(
         // batch, and adding more sequences aborts in decode.
         .with_n_seq_max(seqs)
         .with_n_batch(budget)
+        // Non-causal attention needs ALL sequences in one micro-batch, not
+        // just one PER_SEQ slot. Keep the four-sequence decode capacity.
         .with_n_ubatch(budget)
         .with_pooling_type(pooling)
 }
@@ -431,6 +433,20 @@ fn normalize(v: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod device_tests {
     use super::*;
+
+    #[test]
+    fn context_preserves_full_non_causal_batch_capacity() {
+        use llama_cpp_2::context::params::LlamaPoolingType;
+
+        for (budget, seqs) in [(PER_SEQ * MAX_SEQ as u32, MAX_SEQ as u32), (QUERY_CTX, 1)] {
+            let params = context_params(budget, seqs, LlamaPoolingType::Mean);
+            assert_eq!(params.n_ctx().unwrap().get(), budget);
+            assert_eq!(params.n_seq_max(), seqs);
+            assert_eq!(params.n_batch(), budget);
+            // Non-causal attention requires the entire decode in one micro-batch.
+            assert_eq!(params.n_ubatch(), budget);
+        }
+    }
 
     /// The cache is keyed by alias and device: a second load with another
     /// device loads a second worker (the parameter used to be silently

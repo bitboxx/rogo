@@ -66,6 +66,12 @@ tempfile = "3"
 [build-dependencies]
 blake3 = "1.8"
 
+# 0.1.162 includes llama.cpp's pooled-embedding logits allocation fix.
+# Patch both crates together so the GPU forwarder resolves the same bindings.
+[patch.crates-io]
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "feebf11b8f06f7bdac44a101bc226cb785920b66" }
+llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "feebf11b8f06f7bdac44a101bc226cb785920b66" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
