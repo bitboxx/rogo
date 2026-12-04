@@ -70,6 +70,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev glslc spirv-headers
+      # cargo checks out a git dependency whole, submodules included, and
+      # the llama.cpp tree holds paths past Windows' 260 characters: without
+      # core.longpaths cargo's libgit2 stops with "path too long" before
+      # anything compiles. It binds while Cargo.lock names a git source (the
+      # llama.cpp bindings, see [patch.crates-io] in Cargo.toml), and
+      # tests/ci_workflows.rs holds every Windows job to it.
+      - name: Allow long paths in git checkouts (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       # llama-cpp-sys-2's build script expects VULKAN_SDK on Windows and
       # links vulkan-1 from it; the action also puts the SDK's glslc on PATH.
       - name: Install Vulkan SDK (Windows)
@@ -168,6 +177,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev glslc spirv-headers
+      # Long paths for cargo's git checkouts, as in the offline test job.
+      - name: Allow long paths in git checkouts (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       # Same Windows toolchain as the offline test job: the sys crate expects
       # VULKAN_SDK, and the Ninja generator works where the VS one breaks.
       - name: Install Vulkan SDK (Windows)

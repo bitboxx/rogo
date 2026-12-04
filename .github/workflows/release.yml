@@ -130,6 +130,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
 
+      # cargo checks out a git dependency whole, and the llama.cpp tree holds
+      # paths past Windows' 260 characters (see rogo.yaml).
+      - name: Allow long paths in git checkouts (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
       # llama-cpp-sys-2's build script expects VULKAN_SDK on Windows and
       # links vulkan-1 from it; the action also puts the SDK's glslc on PATH.
       - name: Install Vulkan SDK (Windows)

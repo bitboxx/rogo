@@ -82,6 +82,11 @@ cargo build --release --locked
 
 The binary is `target/release/rogo`.
 
+On Windows, run `git config --global core.longpaths true` once before the
+build. The llama.cpp bindings come from a git revision for now, so cargo
+checks out the whole llama.cpp tree, and that tree holds paths longer than
+the 260 characters Windows allows by default.
+
 ## First use
 
 Run `rogo --index` in the directory you want to search:
