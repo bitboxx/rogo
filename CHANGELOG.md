@@ -11,6 +11,24 @@ All notable changes to this project will be documented in this file.
   role prompts in rogo, flushes each response, and continues after bad lines.
   Loads the model once, uses no index or query daemon, and exits 0 on stdin EOF.
 
+### Fixed
+
+- Keyword ranking decayed as files were re-indexed. The bundled SQLite (3.53.2)
+  never took a replaced or removed file out of the FTS5 averages record of a
+  contentless_delete table, so the row count and average length that BM25
+  divides by grew with every re-index and long files stopped paying for their
+  length. On one corpus of 1,941 files the record said 8,357 rows and 175M
+  tokens instead of 4.4M, and the right file came first for 21 of 36 test
+  questions instead of 27. rusqlite 0.44 bundles SQLite 3.55.0, which keeps the
+  record right. `--index` and `--add` check the record against the rows and,
+  when they disagree, rebuild the keyword index from the files once (about 2 s
+  for 1,941 files, nothing re-embedded); the summary then ends in "keyword index
+  rebuilt".
+
+### Changed
+
+- Minimum supported Rust is 1.89 (rusqlite 0.44).
+
 ## 2.2.0 - 2026-11-03
 
 ### Changed

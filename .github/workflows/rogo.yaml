@@ -140,11 +140,11 @@ jobs:
           $spv | ForEach-Object { Write-Host "shader: $($_.FullName)" }
 
   msrv:
-    name: msrv (Rust 1.88)
+    name: msrv (Rust 1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - uses: lukka/get-cmake@latest
       - name: Install Vulkan build dependencies

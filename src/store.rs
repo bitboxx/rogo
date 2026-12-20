@@ -12,7 +12,7 @@
 use crate::chunk::Chunk;
 use crate::corpus::{Corpus, RelPath, Scope};
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::HashMap;
 
 pub const DB_FILE: &str = "index.db";
@@ -354,6 +354,65 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the FTS5 averages record, which BM25 takes its row count and
+    /// average lengths from, agrees with the rows the table holds. SQLite
+    /// before 3.54.1 never subtracted a deleted row from it in a
+    /// contentless_delete table, so an index that such a build wrote has
+    /// counted every replaced file again on each re-index.
+    pub fn fts_totals_ok(&self) -> Result<bool> {
+        let block: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT block FROM fts_data WHERE id = 1", [], |r| r.get(0))
+            .optional()?;
+        let mut rows: u64 = 0;
+        let mut sizes = [0u64; 2];
+        let mut stmt = self.conn.prepare("SELECT sz FROM fts_docsize")?;
+        let mut cursor = stmt.query([])?;
+        while let Some(row) = cursor.next()? {
+            let sz: Vec<u8> = row.get(0)?;
+            rows += 1;
+            for (total, n) in sizes.iter_mut().zip(sqlite_varints(&sz)) {
+                *total += n;
+            }
+        }
+        let Some(block) = block else {
+            return Ok(rows == 0);
+        };
+        let record = sqlite_varints(&block);
+        Ok(record.len() >= 3 && record[0] == rows && record[1..3] == sizes)
+    }
+
+    /// Rebuild the BM25 index from `texts`, one per indexed file, in one
+    /// transaction: chunks and vectors stay. Fails, changing nothing, when a
+    /// file has no text.
+    pub fn rebuild_fts(&mut self, texts: &HashMap<RelPath, String>) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let files: Vec<(i64, String)> = tx
+            .prepare("SELECT id, path FROM files")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut rows = Vec::with_capacity(files.len());
+        for (id, path) in &files {
+            let rel = RelPath::new(std::path::Path::new(path))?;
+            let text = texts
+                .get(&rel)
+                .ok_or_else(|| anyhow!("no text to rebuild the keyword index with for {path}"))?;
+            rows.push((id, path, text));
+        }
+        tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
+        {
+            let mut insert =
+                tx.prepare("INSERT INTO fts (rowid, path, content) VALUES (?1, ?2, ?3)")?;
+            for (id, path, text) in rows {
+                insert.execute(params![id, path, text])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drop a file and everything stored for it, in one transaction.
     pub fn remove_file(&mut self, rel: &RelPath) -> Result<()> {
         let tx = self
@@ -578,6 +637,34 @@ fn is_busy(e: &rusqlite::Error) -> bool {
 }
 
 /// f32 to little-endian f16 bytes, and back.
+/// SQLite's varints, as FTS5 writes its averages and size records: big-endian
+/// groups of 7 bits with the high bit set on all but the last, and a ninth
+/// byte that carries 8. A truncated tail is dropped.
+fn sqlite_varints(mut bytes: &[u8]) -> Vec<u64> {
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let mut value: u64 = 0;
+        let mut used = 0;
+        loop {
+            let Some(&byte) = bytes.get(used) else {
+                return out;
+            };
+            used += 1;
+            if used == 9 {
+                value = (value << 8) | u64::from(byte);
+                break;
+            }
+            value = (value << 7) | u64::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        out.push(value);
+        bytes = &bytes[used..];
+    }
+    out
+}
+
 pub fn encode_vector(v: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len() * 2);
     for x in v {
@@ -880,6 +967,161 @@ mod tests {
             .collect();
         paths.sort();
         assert_eq!(paths, want, "bm25");
+    }
+
+    /// A small corpus where one long file and one short file share a rare
+    /// word, so BM25's length normalisation decides their order.
+    fn length_corpus(store: &mut Store, fillers: usize) -> String {
+        let long = format!("{} river", "otter ".repeat(300));
+        store
+            .put_file(&rec("long.md", "l0"), &long, &[], &[])
+            .unwrap();
+        store
+            .put_file(&rec("short.md", "s0"), "the river otter", &[], &[])
+            .unwrap();
+        for i in 0..fillers {
+            store
+                .put_file(
+                    &rec(&format!("filler{i}.md"), "f"),
+                    "lorem ipsum dolor",
+                    &[],
+                    &[],
+                )
+                .unwrap();
+        }
+        long
+    }
+
+    fn scores(store: &Store) -> Vec<(String, f32)> {
+        store
+            .bm25("\"river\"", &Scope::All, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(rel, s)| (rel.as_str().to_string(), s))
+            .collect()
+    }
+
+    fn assert_same_scores(got: &[(String, f32)], want: &[(String, f32)]) {
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(g.0, w.0, "{got:?} vs {want:?}");
+            assert!(
+                ((g.1 - w.1) / w.1).abs() < 1e-4,
+                "BM25 differs from a fresh index: {got:?} vs {want:?}"
+            );
+        }
+    }
+
+    /// SQLite before 3.54.1 left a deleted row's count and token sizes in a
+    /// contentless_delete FTS5 table's averages record. Every re-indexed file
+    /// then inflated the average length BM25 normalises by, so long files
+    /// stopped paying for their length: on one vault the record said 8,357
+    /// rows and 175M tokens for 1,941 rows and 4.4M tokens. A replace must
+    /// leave scores exactly as a fresh index gives them.
+    #[test]
+    fn bm25_after_replacing_a_file_equals_a_fresh_index() {
+        let (_d1, c1) = corpus();
+        let mut churned = Store::open_write(&c1, &meta()).unwrap();
+        let long = length_corpus(&mut churned, 6);
+        for i in 1..=20 {
+            churned
+                .put_file(&rec("long.md", &format!("l{i}")), &long, &[], &[])
+                .unwrap();
+        }
+        churned
+            .remove_file(&RelPath::new(std::path::Path::new("filler5.md")).unwrap())
+            .unwrap();
+        let (_d2, c2) = corpus();
+        let mut fresh = Store::open_write(&c2, &meta()).unwrap();
+        length_corpus(&mut fresh, 5);
+        assert_same_scores(&scores(&churned), &scores(&fresh));
+    }
+
+    /// SQLite's varint, the inverse of `sqlite_varints`, for values below 2^56.
+    fn put_varint(out: &mut Vec<u8>, v: u64) {
+        let mut groups = Vec::new();
+        let mut x = v;
+        loop {
+            groups.push((x & 0x7f) as u8);
+            x >>= 7;
+            if x == 0 {
+                break;
+            }
+        }
+        groups.reverse();
+        let last = groups.len() - 1;
+        for (i, g) in groups.iter_mut().enumerate() {
+            if i < last {
+                *g |= 0x80;
+            }
+        }
+        out.extend(groups);
+    }
+
+    /// An index written by a rogo on SQLite before 3.54.1 keeps its inflated
+    /// averages until its BM25 index is rebuilt: the record does not heal on
+    /// its own. `fts_totals_ok` must see it, and `rebuild_fts` from the files'
+    /// texts must give the scores of a fresh index.
+    #[test]
+    fn stale_fts_totals_are_detected_and_rebuilt() {
+        let (_d1, c1) = corpus();
+        let mut store = Store::open_write(&c1, &meta()).unwrap();
+        let long = length_corpus(&mut store, 5);
+        assert!(
+            store.fts_totals_ok().unwrap(),
+            "a fresh index is consistent"
+        );
+        let block: Vec<u8> = store
+            .conn
+            .query_row("SELECT block FROM fts_data WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        let mut stale = Vec::new();
+        for (i, v) in sqlite_varints(&block).into_iter().enumerate() {
+            put_varint(&mut stale, if i == 0 { v * 4 } else { v * 40 });
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE fts_data SET block = ?1 WHERE id = 1",
+                params![stale],
+            )
+            .unwrap();
+        assert!(
+            !store.fts_totals_ok().unwrap(),
+            "inflated averages must be seen"
+        );
+
+        let mut texts: HashMap<RelPath, String> = HashMap::new();
+        texts.insert(RelPath::new(std::path::Path::new("long.md")).unwrap(), long);
+        texts.insert(
+            RelPath::new(std::path::Path::new("short.md")).unwrap(),
+            "the river otter".to_string(),
+        );
+        for i in 0..5 {
+            texts.insert(
+                RelPath::new(std::path::Path::new(&format!("filler{i}.md"))).unwrap(),
+                "lorem ipsum dolor".to_string(),
+            );
+        }
+        store.rebuild_fts(&texts).unwrap();
+        assert!(store.fts_totals_ok().unwrap());
+
+        let (_d2, c2) = corpus();
+        let mut fresh = Store::open_write(&c2, &meta()).unwrap();
+        length_corpus(&mut fresh, 5);
+        assert_same_scores(&scores(&store), &scores(&fresh));
+        // The rows still join to their files: a rebuilt index finds by path too.
+        assert_eq!(store.bm25("filler3", &Scope::All, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rebuild_fts_refuses_without_a_text_for_every_file() {
+        let (_d, c) = corpus();
+        let mut store = Store::open_write(&c, &meta()).unwrap();
+        length_corpus(&mut store, 2);
+        let before = scores(&store);
+        assert!(store.rebuild_fts(&HashMap::new()).is_err());
+        assert_same_scores(&scores(&store), &before);
     }
 
     #[test]

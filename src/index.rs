@@ -33,6 +33,9 @@ pub struct IndexReport {
     /// UTF-8 text. They do not fail the run.
     pub skipped: usize,
     pub chunks_embedded: usize,
+    /// The BM25 index was rebuilt from the files because its statistics
+    /// disagreed with its rows (see `repair_fts_totals`).
+    pub keyword_index_rebuilt: bool,
 }
 
 impl IndexReport {
@@ -43,8 +46,13 @@ impl IndexReport {
         } else {
             String::new()
         };
+        let rebuilt = if self.keyword_index_rebuilt {
+            ", keyword index rebuilt"
+        } else {
+            ""
+        };
         format!(
-            "indexed: {} added, {} updated, {} removed, {} unchanged, {} chunks embedded{skipped}",
+            "indexed: {} added, {} updated, {} removed, {} unchanged, {} chunks embedded{skipped}{rebuilt}",
             self.added, self.updated, self.removed, self.unchanged, self.chunks_embedded
         )
     }
@@ -239,11 +247,46 @@ pub fn update(corpus: &Corpus, opts: &IndexOptions) -> Result<IndexReport> {
         }
     }
 
+    report.keyword_index_rebuilt = repair_fts_totals(corpus, &mut store)?;
+
     if timing {
         eprintln!("timing: walk {t_walk:?}, read+chunk {t_readwrite:?}, embed {t_embedding:?}");
     }
     report.chunks_embedded = embedded;
     Ok(report)
+}
+
+/// Rebuild the BM25 index from the files when its averages record disagrees
+/// with its rows. A rogo built on SQLite before 3.54.1 never took a replaced
+/// or removed file out of that record, so the average length BM25 divides by
+/// grew with every re-index and long files stopped paying for their length;
+/// the record does not heal on its own. Every indexed file must still hold the
+/// bytes it was indexed with, or the rebuild waits for a later run with one
+/// warning: chunks, vectors and keyword rows must describe the same text.
+fn repair_fts_totals(corpus: &Corpus, store: &mut Store) -> Result<bool> {
+    if store.fts_totals_ok().context("fts_totals_ok")? {
+        return Ok(false);
+    }
+    let files = store.files().context("files")?;
+    let mut texts = std::collections::HashMap::with_capacity(files.len());
+    for (rel, rec) in &files {
+        let path = corpus.abs(rel);
+        let text = std::fs::read(&path)
+            .ok()
+            .filter(|bytes| blake3::hash(bytes).to_hex().as_str() == rec.hash)
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(text) = text else {
+            eprintln!(
+                "rogo: warning: the keyword index statistics are off, but {} changed or \
+                 cannot be read since it was indexed; rebuilding them on a later run",
+                path.display()
+            );
+            return Ok(false);
+        };
+        texts.insert(rel.clone(), text);
+    }
+    store.rebuild_fts(&texts).context("rebuild_fts")?;
+    Ok(true)
 }
 
 /// Index or re-index one file (`--add`), leaving the rest as it is.
@@ -305,6 +348,7 @@ pub fn add_file(corpus: &Corpus, rel: &RelPath, opts: &IndexOptions) -> Result<I
     } else {
         report.added += 1;
     }
+    report.keyword_index_rebuilt = repair_fts_totals(corpus, &mut store)?;
     Ok(report)
 }
 

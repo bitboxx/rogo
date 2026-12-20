@@ -12,7 +12,7 @@ keywords = ["search", "bm25", "embeddings", "sqlite", "llm"]
 categories = ["command-line-utilities", "text-processing"]
 # Agent instructions and CI stay in the repo, out of the published crate.
 exclude = [".github/", "CLAUDE.md"]
-rust-version = "1.88.0"
+rust-version = "1.89.0"
 
 [features]
 # Build one GGUF into the binary itself: build.rs then requires ROGO_EMBED_GGUF
@@ -45,7 +45,7 @@ half = "2.6"
 hf-hub = { version = "0.5.0", default-features = false, features = ["ureq"] }
 ignore = "0.4"
 regex = "1.12"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
