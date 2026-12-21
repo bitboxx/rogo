@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 2.3.0 - 2026-12-22
 
 ### Added
 
@@ -24,10 +24,19 @@ All notable changes to this project will be documented in this file.
   when they disagree, rebuild the keyword index from the files once (about 2 s
   for 1,941 files, nothing re-embedded); the summary then ends in "keyword index
   rebuilt".
+- Embedding no longer reserves logits for the whole vocabulary. llama.cpp
+  allocated an output buffer the size of the vocabulary for every pooled
+  embedding batch, so an embed process held 9.4 GB of physical memory after a
+  full batch; it now holds 0.8 GB, with bit-identical vectors. The fix is in
+  the llama.cpp bindings, which rogo takes from their repository until a
+  release with it reaches crates.io: the release binaries and builds from a
+  checkout have it, `cargo install rogo` does not yet.
 
 ### Changed
 
 - Minimum supported Rust is 1.89 (rusqlite 0.44).
+- Building from a checkout on Windows needs `git config --global core.longpaths true`
+  once: a path in the llama.cpp sources is longer than 260 characters.
 
 ## 2.2.0 - 2026-11-03
 
