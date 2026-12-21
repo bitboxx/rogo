@@ -34,6 +34,7 @@ pub fn rogo() -> Command {
         "ROGO_TIMING",
         "ROGO_QUERY_DEVICE",
         "ROGO_IN_PROCESS",
+        "ROGO_TITLE_MODE",
     ] {
         cmd.env_remove(var);
     }

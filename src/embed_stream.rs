@@ -1,6 +1,6 @@
 //! JSONL vectors for callers that manage their own index. No query daemon.
 
-use crate::embed::{Device, Embedder, LlamaEmbedder};
+use crate::embed::{Device, Document, Embedder, LlamaEmbedder};
 use crate::models;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -35,10 +35,13 @@ enum Response {
 pub fn run(alias: Option<&str>) -> Result<()> {
     let spec = models::resolve(alias.unwrap_or(models::DEFAULT_ALIAS))?;
     let mut embedder = LlamaEmbedder::load(spec, Device::Gpu)?;
+    // The stream embeds bare text with no title, so its vectors are those of
+    // the mode without one, whatever an index would be built with.
+    let signature = models::signature_with(spec, crate::passage::TitleMode::Off);
     serve(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
-        &models::signature(spec),
+        &signature,
         &mut embedder,
     )
 }
@@ -78,8 +81,12 @@ fn serve(
                     .map(|text| embedder.embed_query(text))
                     .collect(),
                 Role::Document => {
-                    let texts: Vec<&str> = request.texts.iter().map(String::as_str).collect();
-                    embedder.embed_documents(&texts)
+                    let docs: Vec<Document<'_>> = request
+                        .texts
+                        .iter()
+                        .map(|text| Document::untitled(text))
+                        .collect();
+                    embedder.embed_documents(&docs)
                 }
             }
         })();
@@ -112,10 +119,10 @@ mod tests {
             Ok(vec![1.0, text.len() as f32])
         }
 
-        fn embed_documents(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-            Ok(texts
+        fn embed_documents(&mut self, docs: &[Document<'_>]) -> Result<Vec<Vec<f32>>> {
+            Ok(docs
                 .iter()
-                .map(|text| vec![2.0, text.len() as f32])
+                .map(|doc| vec![2.0, doc.text.len() as f32])
                 .collect())
         }
     }

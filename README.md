@@ -212,7 +212,8 @@ rogo: warning: index is stale (3 files added, changed or gone); run `rogo --inde
   hold orphans, so this just runs an index update.
 
 Each model's vectors live in their own space, so the index records a
-signature of the model, its prompts, its pooling and the chunker version.
+signature of the model, its prompts, its pooling, the chunker version and
+what a chunk is embedded as (`ROGO_TITLE_MODE`).
 `rogo --index --model ALIAS` switches models and rebuilds the whole index; a
 search against an index whose signature does not match the binary's current
 settings refuses and names `rogo --index`. The default model is `gemma-q4`,
@@ -256,6 +257,7 @@ verified against it.
 | `ROGO_DAEMON_IDLE_SECS` | Daemon idle exit time in seconds. Default 900. |
 | `ROGO_DAEMON_TIMEOUT_SECS` | Client wait for a daemon reply in seconds. Default 120; past it the client falls back to its own process. |
 | `ROGO_QUERY_DEVICE` | `cpu` or `gpu` for query embedding. Default `gpu`. |
+| `ROGO_TITLE_MODE` | What a chunk is embedded as. `title` (default): YAML front matter left out, and the note's title (its first level-one heading, else its file name) in the title slot of a model that has one. `strip`: front matter left out, no title. `path`: the title followed by the chunk's heading path. `folder`: the file's folders followed by the title. `off`: the raw chunk, as before titles. The mode enters the index signature. |
 | `ROGO_GGUF_FILE` | Load the GGUF from this file instead of the registry download, for trying another build of the same model. The file's path, size and mtime enter the index signature. |
 | `ROGO_TIMING=1` | Print one stderr line of index timings (walk, read and chunk, embed). |
 | `ROGO_EMBED_GGUF`, `ROGO_EMBED_ALIAS` | Build-time only, with the `embedded-model` feature: the GGUF to embed in the binary and its alias. |

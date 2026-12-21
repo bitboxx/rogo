@@ -6,7 +6,7 @@
 //! the default; a different model than the index holds means a full rebuild.
 
 use crate::corpus::{Corpus, LEGACY_INDEX_DIR, RENAMED_INDEX_DIR, RelPath};
-use crate::embed::{Device, Embedder, LlamaEmbedder};
+use crate::embed::{Device, Document, Embedder, LlamaEmbedder};
 use crate::models::{self, ModelSpec};
 use crate::store::{FileRecord, IndexMeta, Store};
 use crate::walk::WalkOptions;
@@ -225,11 +225,7 @@ pub fn update(corpus: &Corpus, opts: &IndexOptions) -> Result<IndexReport> {
         }
         let mut embedder = LlamaEmbedder::load(spec, Device::Gpu)?;
         for (rec, text, chunks) in &to_embed {
-            let texts: Vec<&str> = chunks
-                .iter()
-                .map(|c| &text[c.byte_start..c.byte_end])
-                .collect();
-            let vectors = embedder.embed_documents(&texts)?;
+            let vectors = embed_chunks(&mut embedder, &rec.rel, text, chunks)?;
             embedded += vectors.len();
             store
                 .put_file(rec, text, chunks, &vectors)
@@ -254,6 +250,26 @@ pub fn update(corpus: &Corpus, opts: &IndexOptions) -> Result<IndexReport> {
     }
     report.chunks_embedded = embedded;
     Ok(report)
+}
+
+/// One vector per chunk of a file: each chunk goes to the model as its
+/// passage (see `passage`), not as its raw bytes.
+fn embed_chunks(
+    embedder: &mut dyn Embedder,
+    rel: &RelPath,
+    text: &str,
+    chunks: &[crate::chunk::Chunk],
+) -> Result<Vec<Vec<f32>>> {
+    let passages =
+        crate::passage::passages(rel, text, chunks, crate::passage::TitleMode::current());
+    let docs: Vec<Document<'_>> = passages
+        .iter()
+        .map(|p| Document {
+            title: p.title.as_deref(),
+            text: p.text,
+        })
+        .collect();
+    embedder.embed_documents(&docs)
 }
 
 /// Rebuild the BM25 index from the files when its averages record disagrees
@@ -334,11 +350,7 @@ pub fn add_file(corpus: &Corpus, rel: &RelPath, opts: &IndexOptions) -> Result<I
         Vec::new()
     } else {
         let mut embedder = LlamaEmbedder::load(spec, Device::Gpu)?;
-        let texts: Vec<&str> = chunks
-            .iter()
-            .map(|c| &text[c.byte_start..c.byte_end])
-            .collect();
-        let vectors = embedder.embed_documents(&texts)?;
+        let vectors = embed_chunks(&mut embedder, rel, &text, &chunks)?;
         report.chunks_embedded = vectors.len();
         vectors
     };

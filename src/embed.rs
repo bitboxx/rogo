@@ -1,7 +1,8 @@
 //! Text to vectors, with llama.cpp.
 //!
 //! The model's prompts are applied here and nowhere else: `embed_query` adds
-//! the query prefix, `embed_documents` the document prefix. The old engine
+//! the query prefix, `embed_documents` the document prompt, title slot
+//! included. The old engine
 //! applied them in its client and again in its daemon, so every query reached
 //! the model with both.
 //!
@@ -50,12 +51,38 @@ pub fn query_device() -> Device {
     }
 }
 
+/// A document as it reaches the model: its text and, when the caller has
+/// one, a title for the models trained with a title slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Document<'a> {
+    pub title: Option<&'a str>,
+    pub text: &'a str,
+}
+
+impl<'a> Document<'a> {
+    /// A document with no title to give.
+    pub fn untitled(text: &'a str) -> Self {
+        Self { title: None, text }
+    }
+}
+
+/// The document prompt: the model's title slot filled when it has one and
+/// the document brings a title, its plain document prefix otherwise.
+fn document_prompt(spec: &ModelSpec, doc: &Document<'_>) -> String {
+    match (spec.document_title, doc.title) {
+        (Some((before, after)), Some(title)) if !title.trim().is_empty() => {
+            format!("{before}{}{after}{}", title.trim(), doc.text)
+        }
+        _ => format!("{}{}", spec.document_prefix, doc.text),
+    }
+}
+
 pub trait Embedder {
     /// The model's vector width; carried for callers that need to size buffers.
     #[allow(dead_code)]
     fn dims(&self) -> usize;
-    /// Unit vectors, one per text, the document prefix applied.
-    fn embed_documents(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
+    /// Unit vectors, one per document, the document prompt applied.
+    fn embed_documents(&mut self, docs: &[Document<'_>]) -> Result<Vec<Vec<f32>>>;
     /// A unit vector for one query, the query prefix applied.
     fn embed_query(&mut self, text: &str) -> Result<Vec<f32>>;
 }
@@ -302,13 +329,13 @@ impl Embedder for LlamaEmbedder {
         self.dim
     }
 
-    fn embed_documents(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        if texts.is_empty() {
+    fn embed_documents(&mut self, docs: &[Document<'_>]) -> Result<Vec<Vec<f32>>> {
+        if docs.is_empty() {
             return Ok(Vec::new());
         }
-        let texts: Vec<String> = texts
+        let texts: Vec<String> = docs
             .iter()
-            .map(|t| format!("{}{t}", self.spec.document_prefix))
+            .map(|doc| document_prompt(self.spec, doc))
             .collect();
         self.send(texts, false)
     }
@@ -427,6 +454,49 @@ fn normalize(v: &[f32]) -> Vec<f32> {
         v.iter().map(|x| x / norm).collect()
     } else {
         v.to_vec()
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn a_title_fills_the_slot_of_a_model_that_has_one() {
+        let gemma = crate::models::resolve("gemma-q4").unwrap();
+        let titled = Document {
+            title: Some("Tide tables"),
+            text: "High water at noon.",
+        };
+        assert_eq!(
+            document_prompt(gemma, &titled),
+            "title: Tide tables | text: High water at noon."
+        );
+        // No title, or a blank one, is the model card's "none".
+        for title in [None, Some(""), Some("  ")] {
+            let doc = Document {
+                title,
+                text: "High water at noon.",
+            };
+            assert_eq!(
+                document_prompt(gemma, &doc),
+                "title: none | text: High water at noon."
+            );
+        }
+        assert_eq!(
+            document_prompt(gemma, &Document::untitled("x")),
+            "title: none | text: x"
+        );
+    }
+
+    #[test]
+    fn a_model_without_a_title_slot_gets_the_bare_text() {
+        let qwen = crate::models::resolve("qwen3-gguf").unwrap();
+        let titled = Document {
+            title: Some("Tide tables"),
+            text: "High water at noon.",
+        };
+        assert_eq!(document_prompt(qwen, &titled), "High water at noon.");
     }
 }
 

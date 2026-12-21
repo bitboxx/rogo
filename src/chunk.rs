@@ -232,7 +232,7 @@ fn split_sections<'a>(lines: &[Unit<'a>]) -> Vec<Unit<'a>> {
 
 /// A fence marker opening `t`: which character and how many of it, CommonMark
 /// requiring three or more. `None` when the line is no fence.
-fn fence_run(t: &str) -> Option<(u8, usize)> {
+pub(crate) fn fence_run(t: &str) -> Option<(u8, usize)> {
     let first = t.as_bytes().first()?;
     if *first != b'`' && *first != b'~' {
         return None;

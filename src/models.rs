@@ -25,7 +25,12 @@ pub struct ModelSpec {
     pub context: usize,
     pub pooling: Pooling,
     pub query_prefix: &'static str,
+    /// What a document without a title is embedded behind.
     pub document_prefix: &'static str,
+    /// For a model trained with a title slot: what goes before the title,
+    /// and between the title and the text. `None` for a model without one,
+    /// which never sees a title.
+    pub document_title: Option<(&'static str, &'static str)>,
     /// Default `--threshold` for `--sem`; scores are not comparable across models.
     pub threshold: f32,
     /// First 16 hex of the blake3 of `file` as the registry downloads it, where
@@ -52,9 +57,10 @@ const GEMMA_Q4: ModelSpec = ModelSpec {
     pooling: Pooling::Mean,
     // EmbeddingGemma is trained with a task instruction on the query and a
     // title slot on the document. "none" is what the model card uses when
-    // there is no title, and ck chunks have none to give.
+    // there is no title.
     query_prefix: "task: search result | query: ",
     document_prefix: "title: none | text: ",
+    document_title: Some(("title: ", " | text: ")),
     threshold: 0.40,
     blake3: Some("7311e127d8aa9cb9"),
 };
@@ -68,6 +74,7 @@ const GEMMA_Q8: ModelSpec = ModelSpec {
     pooling: Pooling::Mean,
     query_prefix: "task: search result | query: ",
     document_prefix: "title: none | text: ",
+    document_title: Some(("title: ", " | text: ")),
     threshold: 0.40,
     blake3: None,
 };
@@ -81,6 +88,7 @@ const GRANITE: ModelSpec = ModelSpec {
     pooling: Pooling::Mean,
     query_prefix: "",
     document_prefix: "",
+    document_title: None,
     threshold: 0.55,
     blake3: None,
 };
@@ -94,6 +102,7 @@ const BGE_M3: ModelSpec = ModelSpec {
     pooling: Pooling::Mean,
     query_prefix: "",
     document_prefix: "",
+    document_title: None,
     threshold: 0.35,
     blake3: None,
 };
@@ -109,6 +118,7 @@ const QWEN3: ModelSpec = ModelSpec {
     // one from the model card; the documents go in bare.
     query_prefix: "Instruct: Given a search query, retrieve relevant passages that answer it\nQuery: ",
     document_prefix: "",
+    document_title: None,
     threshold: 0.35,
     blake3: None,
 };
@@ -375,9 +385,15 @@ fn reap_old_temps(dir: &std::path::Path) {
 }
 
 /// What has to match for two vectors to be comparable: the model, the
-/// prompts, the pooling and the chunker version. Stored in the index; a
-/// mismatch refuses `--index` and names `--clean`.
+/// prompts, the pooling, the chunker version and what a chunk is embedded
+/// as (see `passage`). Stored in the index; a mismatch refuses `--index` and
+/// names `--clean`.
 pub fn signature(spec: &ModelSpec) -> String {
+    signature_with(spec, crate::passage::TitleMode::current())
+}
+
+/// [`signature`] for vectors embedded under `mode`.
+pub fn signature_with(spec: &ModelSpec, mode: crate::passage::TitleMode) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(spec.repo.as_bytes());
     hasher.update(b"\0");
@@ -395,6 +411,16 @@ pub fn signature(spec: &ModelSpec) -> String {
     hasher.update(&crate::chunk::TARGET_TOKENS.to_le_bytes());
     hasher.update(&crate::chunk::OVERLAP_TOKENS.to_le_bytes());
     hasher.update(&crate::chunk::CHUNKER_VERSION.to_le_bytes());
+    if let Some(tag) = mode.signature_tag() {
+        hasher.update(b"\0title:");
+        hasher.update(tag.as_bytes());
+        if let Some((before, after)) = spec.document_title {
+            hasher.update(b"\0");
+            hasher.update(before.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(after.as_bytes());
+        }
+    }
     if let Some(marker) = weights_marker(spec) {
         hasher.update(b"\0");
         hasher.update(marker.as_bytes());
@@ -572,6 +598,7 @@ mod gguf_cache_tests {
             pooling: Pooling::Mean,
             query_prefix: "",
             document_prefix: "",
+            document_title: None,
             threshold: 0.0,
             blake3,
         }
@@ -673,12 +700,36 @@ mod signature_tests {
 
     #[test]
     fn the_plain_gemma_signature_is_unchanged() {
-        // The value a fresh chunker-v3 index carries. A change here forces
-        // every index to be rebuilt, so it has to be deliberate: it last
-        // moved when the token estimate learned to count digits,
-        // punctuation and line breaks.
+        // The value a fresh index carries: chunker v3, each chunk embedded
+        // without front matter and under its note's title. A change here
+        // forces every index to be rebuilt, so it has to be deliberate: it
+        // last moved when documents got a title.
+        use crate::passage::TitleMode;
         if std::env::var_os("ROGO_GGUF_FILE").is_none() && embedded_alias() != Some("gemma-q4") {
-            assert_eq!(signature(resolve("gemma-q4").unwrap()), "69c0685fb7823d2c");
+            let gemma = resolve("gemma-q4").unwrap();
+            assert_eq!(
+                signature_with(gemma, TitleMode::DEFAULT),
+                "6073b04211ee2750"
+            );
+            // Raw chunks with no title are what indexes held before, and
+            // still carry the signature those indexes have.
+            assert_eq!(signature_with(gemma, TitleMode::Off), "69c0685fb7823d2c");
         }
+    }
+
+    #[test]
+    fn every_title_mode_has_its_own_signature() {
+        use crate::passage::TitleMode;
+        let gemma = resolve("gemma-q4").unwrap();
+        let modes = [
+            TitleMode::Off,
+            TitleMode::Strip,
+            TitleMode::Title,
+            TitleMode::HeadingPath,
+            TitleMode::FolderTitle,
+        ];
+        let signatures: std::collections::HashSet<String> =
+            modes.iter().map(|m| signature_with(gemma, *m)).collect();
+        assert_eq!(signatures.len(), modes.len());
     }
 }

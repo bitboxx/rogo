@@ -27,6 +27,16 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- What a chunk is embedded as. A YAML front matter block at the top of a
+  markdown file is left out of the embedded text; the keyword index still
+  holds it. A model with a title slot (EmbeddingGemma) gets each chunk under
+  its note's title: the first level-one heading, else the file name. Spans
+  and snippets do not change. The index signature does, so the next `--index`
+  embeds every file again, once. On `bench/multilingual`, `--sem` and
+  `--hybrid` go from 35 to 36 of 40 at rank 1. `ROGO_TITLE_MODE` selects the
+  variants this was measured against (`strip`, `path`, `folder`) and `off`,
+  the behaviour before, which keeps the signature before and so an existing
+  index. The `--embed` stream sends no title and keeps its signature.
 - Minimum supported Rust is 1.89 (rusqlite 0.44).
 
 ## 2.2.0 - 2026-11-03

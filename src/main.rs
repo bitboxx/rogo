@@ -45,6 +45,7 @@ mod grep;
 mod index;
 mod models;
 mod output;
+mod passage;
 mod search;
 mod store;
 mod walk;

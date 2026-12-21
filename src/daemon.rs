@@ -103,7 +103,7 @@ impl Embedder for DaemonEmbedder {
         self.spec.dims
     }
 
-    fn embed_documents(&mut self, _texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+    fn embed_documents(&mut self, _docs: &[embed::Document<'_>]) -> Result<Vec<Vec<f32>>> {
         Err(anyhow!(
             "the query daemon embeds queries only; indexing loads its own model"
         ))

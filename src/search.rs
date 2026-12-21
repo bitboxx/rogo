@@ -497,7 +497,7 @@ mod tests {
         fn dims(&self) -> usize {
             self.0.len()
         }
-        fn embed_documents(&mut self, _: &[&str]) -> Result<Vec<Vec<f32>>> {
+        fn embed_documents(&mut self, _: &[crate::embed::Document<'_>]) -> Result<Vec<Vec<f32>>> {
             unreachable!("hybrid embeds only the query")
         }
         fn embed_query(&mut self, _: &str) -> Result<Vec<f32>> {
