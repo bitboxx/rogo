@@ -35,6 +35,8 @@ pub fn rogo() -> Command {
         "ROGO_QUERY_DEVICE",
         "ROGO_IN_PROCESS",
         "ROGO_TITLE_MODE",
+        "ROGO_LEX_WEIGHT",
+        "ROGO_AGREEMENT_WEIGHT",
     ] {
         cmd.env_remove(var);
     }

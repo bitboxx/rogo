@@ -286,9 +286,10 @@ pub fn hybrid(
     let lex_weight = if q.terms.is_empty() {
         LEX_WEIGHT_QUERY_ONLY
     } else {
-        LEX_WEIGHT_WITH_TERMS
+        experiment("ROGO_LEX_WEIGHT").unwrap_or(LEX_WEIGHT_WITH_TERMS)
     };
-    let mut fused = fuse_by_file(&lexical, &semantic, lex_weight);
+    let agreement = experiment("ROGO_AGREEMENT_WEIGHT").unwrap_or(AGREEMENT_WEIGHT);
+    let mut fused = fuse_by_file(&lexical, &semantic, lex_weight, agreement);
     fused.truncate(q.topk);
     let terms = span_terms(q);
     for hit in &mut fused {
@@ -300,12 +301,39 @@ pub fn hybrid(
     Ok(fused)
 }
 
+/// A fusion weight from the environment, for measuring another value
+/// against the constant: `ROGO_LEX_WEIGHT` stands in for
+/// [`LEX_WEIGHT_WITH_TERMS`], `ROGO_AGREEMENT_WEIGHT` for
+/// [`AGREEMENT_WEIGHT`]. Anything that does not parse as a finite number is
+/// ignored.
+///
+/// What the two can and cannot do, with k = 3. The lexical weight only says
+/// which list leads the interleave: above 1 a keyword first place is always
+/// the fused first place, below 1 a semantic first place always is. The
+/// agreement weight is the one term through which the other method's rank
+/// can decide between two first places: from about 0.06 a semantic first
+/// place that the keywords rank second passes a keyword first place the
+/// vectors do not see, and below 0.2 a file both methods rank second still
+/// cannot pass a file one method ranks first.
+fn experiment(var: &str) -> Option<f32> {
+    parse_weight(&std::env::var(var).ok()?)
+}
+
+fn parse_weight(value: &str) -> Option<f32> {
+    value.trim().parse().ok().filter(|w: &f32| w.is_finite())
+}
+
 /// Reciprocal rank fusion of two rankings at file level, the lexical one
 /// scaled by `lexical_weight`. Each list contributes its best rank per file;
 /// the semantic list arrives as chunks, best first, so a file's first chunk
 /// sets its rank. Ties break on path, for stable output. Ported from the old
 /// engine's `fuse_by_file`.
-fn fuse_by_file(lexical: &[Hit], semantic: &[Hit], lexical_weight: f32) -> Vec<Hit> {
+fn fuse_by_file(
+    lexical: &[Hit],
+    semantic: &[Hit],
+    lexical_weight: f32,
+    agreement_weight: f32,
+) -> Vec<Hit> {
     struct Entry {
         hit: Hit,
         lex_rank: Option<usize>,
@@ -349,7 +377,7 @@ fn fuse_by_file(lexical: &[Hit], semantic: &[Hit], lexical_weight: f32) -> Vec<H
         .map(|mut entry| {
             let lex = lexical_weight * rank_score(entry.lex_rank);
             let vec = rank_score(entry.vec_rank);
-            let score = lex.max(vec) + AGREEMENT_WEIGHT * lex.min(vec);
+            let score = lex.max(vec) + agreement_weight * lex.min(vec);
             entry.hit.score = score;
             entry.hit.signals = Some(Signals {
                 lex_rank: entry.lex_rank,
@@ -440,6 +468,7 @@ mod tests {
             &hits(&["a.md", "b.md"]),
             &hits(&["b.md", "b.md", "c.md"]),
             LEX_WEIGHT_WITH_TERMS,
+            AGREEMENT_WEIGHT,
         );
         assert_eq!(fused.len(), 3);
         let b = &fused[position(&fused, "b.md")];
@@ -455,6 +484,7 @@ mod tests {
             &hits(&["top.md", "both.md"]),
             &hits(&["sem.md", "both.md"]),
             LEX_WEIGHT_WITH_TERMS,
+            AGREEMENT_WEIGHT,
         );
         assert_eq!(position(&fused, "top.md"), 0, "keywords lead at equal rank");
         assert!(position(&fused, "sem.md") < position(&fused, "both.md"));
@@ -469,6 +499,7 @@ mod tests {
             &hits(&["l1.md", "l2.md", "x.md", "y.md"]),
             &hits(&["s1.md", "s2.md", "y.md"]),
             1.0,
+            AGREEMENT_WEIGHT,
         );
         assert!(position(&fused, "y.md") < position(&fused, "x.md"));
     }
@@ -479,14 +510,65 @@ mod tests {
             &hits(&["wrong.md", "b.md"]),
             &hits(&["right.md", "b.md"]),
             LEX_WEIGHT_QUERY_ONLY,
+            AGREEMENT_WEIGHT,
         );
         assert_eq!(fused[0].rel.as_str(), "right.md");
         let full = fuse_by_file(
             &hits(&["wrong.md", "b.md"]),
             &hits(&["right.md", "b.md"]),
             LEX_WEIGHT_WITH_TERMS,
+            AGREEMENT_WEIGHT,
         );
         assert_eq!(full[0].rel.as_str(), "wrong.md");
+    }
+
+    #[test]
+    fn a_larger_agreement_lets_the_other_method_pick_between_two_first_places() {
+        // The keywords put kw.md first and both.md second; the vectors put
+        // both.md first and do not return kw.md at all.
+        let lexical = hits(&["kw.md", "both.md"]);
+        let semantic = hits(&["both.md", "other.md"]);
+        let shipped = fuse_by_file(&lexical, &semantic, LEX_WEIGHT_WITH_TERMS, AGREEMENT_WEIGHT);
+        assert_eq!(shipped[0].rel.as_str(), "kw.md");
+        let arbitrated = fuse_by_file(&lexical, &semantic, LEX_WEIGHT_WITH_TERMS, 0.10);
+        assert_eq!(arbitrated[0].rel.as_str(), "both.md");
+
+        // A keyword first place the vectors also rank high keeps its lead.
+        let semantic = hits(&["both.md", "kw.md"]);
+        let fused = fuse_by_file(&lexical, &semantic, LEX_WEIGHT_WITH_TERMS, 0.10);
+        assert_eq!(fused[0].rel.as_str(), "kw.md");
+
+        // And two second places still do not make a first.
+        let fused = fuse_by_file(
+            &hits(&["top.md", "both.md"]),
+            &hits(&["sem.md", "both.md"]),
+            LEX_WEIGHT_WITH_TERMS,
+            0.15,
+        );
+        assert_eq!(position(&fused, "top.md"), 0);
+        assert_eq!(position(&fused, "both.md"), 2);
+    }
+
+    #[test]
+    fn a_lexical_weight_under_one_hands_the_first_place_to_the_vectors() {
+        let fused = fuse_by_file(
+            &hits(&["kw.md", "x.md"]),
+            &hits(&["sem.md", "y.md"]),
+            0.95,
+            AGREEMENT_WEIGHT,
+        );
+        let order: Vec<&str> = fused.iter().map(|h| h.rel.as_str()).collect();
+        assert_eq!(order, ["sem.md", "kw.md", "y.md", "x.md"]);
+    }
+
+    #[test]
+    fn an_experiment_weight_must_be_a_finite_number() {
+        assert_eq!(parse_weight("0.85"), Some(0.85));
+        assert_eq!(parse_weight(" 1 "), Some(1.0));
+        assert_eq!(parse_weight(""), None);
+        assert_eq!(parse_weight("heavy"), None);
+        assert_eq!(parse_weight("NaN"), None);
+        assert_eq!(parse_weight("inf"), None);
     }
 
     /// An embedder whose query vector is fixed: enough to drive `semantic`

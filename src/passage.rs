@@ -22,7 +22,7 @@ use crate::corpus::RelPath;
 
 /// What goes in the title slot. `Title` is what an index is built with; the
 /// others are the variants it was measured against, kept selectable with
-/// `ROGO_TITLE_MODE` (`off`, `strip`, `title`, `path`, `folder`). Each mode
+/// `ROGO_TITLE_MODE` (`off`, `strip`, `title`, `titlefm`, `path`, `folder`). Each mode
 /// has its own index signature, so switching rebuilds the index instead of
 /// mixing vectors, and a search must run under the mode its index was
 /// built with.
@@ -34,6 +34,9 @@ pub enum TitleMode {
     Strip,
     /// Front matter left out; the note's title.
     Title,
+    /// The raw chunk, front matter and all, under the note's title: for a
+    /// collection whose properties hold what questions ask about.
+    TitleKeep,
     /// As `Title`, followed by the headings every part of the chunk sits
     /// under: `Title > Section > Subsection`.
     HeadingPath,
@@ -57,6 +60,7 @@ impl TitleMode {
             "off" => Some(Self::Off),
             "strip" => Some(Self::Strip),
             "title" => Some(Self::Title),
+            "titlefm" => Some(Self::TitleKeep),
             "path" => Some(Self::HeadingPath),
             "folder" => Some(Self::FolderTitle),
             _ => None,
@@ -71,6 +75,7 @@ impl TitleMode {
             Self::Off => None,
             Self::Strip => Some("strip"),
             Self::Title => Some("title"),
+            Self::TitleKeep => Some("titlefm"),
             Self::HeadingPath => Some("path"),
             Self::FolderTitle => Some("folder"),
         }
@@ -130,7 +135,7 @@ pub fn passages<'a>(
         let title = match mode {
             TitleMode::Off => unreachable!("returned above"),
             TitleMode::Strip => None,
-            TitleMode::Title => Some(note_title.to_string()),
+            TitleMode::Title | TitleMode::TitleKeep => Some(note_title.to_string()),
             TitleMode::HeadingPath => {
                 // What the chunk adds over the one before it: the overlap
                 // at its head belongs to the previous section, and would
@@ -159,7 +164,11 @@ pub fn passages<'a>(
         };
         out.push(Passage {
             title: title.map(cap),
-            text: without_front_matter(text, c, body_start),
+            text: if mode == TitleMode::TitleKeep {
+                raw(c)
+            } else {
+                without_front_matter(text, c, body_start)
+            },
         });
         prev_end = c.byte_end;
     }
@@ -375,6 +384,20 @@ mod tests {
     }
 
     #[test]
+    fn a_title_can_come_with_the_front_matter_kept() {
+        // The properties of a note can hold what a question names, so one
+        // mode gives the title and leaves the text as it is in the file.
+        let (title, text) = one("log/tides.md", NOTE, TitleMode::TitleKeep);
+        assert_eq!(title.as_deref(), Some("Tide tables"));
+        assert_eq!(text, NOTE.trim_end());
+        // A YAML comment in the block is not taken for the note's heading.
+        let commented = "---\n# generated\nport: Lisbon\n---\n\nBody only.\n";
+        let (title, text) = one("ships/Aurora.md", commented, TitleMode::TitleKeep);
+        assert_eq!(title.as_deref(), Some("Aurora"));
+        assert_eq!(text, commented.trim_end());
+    }
+
+    #[test]
     fn the_title_is_the_first_level_one_heading() {
         let (title, _) = one("log/tides.md", NOTE, TitleMode::Title);
         assert_eq!(title.as_deref(), Some("Tide tables"));
@@ -509,6 +532,7 @@ mod tests {
             ("off", TitleMode::Off),
             ("strip", TitleMode::Strip),
             ("title", TitleMode::Title),
+            ("titlefm", TitleMode::TitleKeep),
             ("path", TitleMode::HeadingPath),
             ("folder", TitleMode::FolderTitle),
         ] {

@@ -257,7 +257,8 @@ verified against it.
 | `ROGO_DAEMON_IDLE_SECS` | Daemon idle exit time in seconds. Default 900. |
 | `ROGO_DAEMON_TIMEOUT_SECS` | Client wait for a daemon reply in seconds. Default 120; past it the client falls back to its own process. |
 | `ROGO_QUERY_DEVICE` | `cpu` or `gpu` for query embedding. Default `gpu`. |
-| `ROGO_TITLE_MODE` | What a chunk is embedded as. `title` (default): YAML front matter left out, and the note's title (its first level-one heading, else its file name) in the title slot of a model that has one. `strip`: front matter left out, no title. `path`: the title followed by the chunk's heading path. `folder`: the file's folders followed by the title. `off`: the raw chunk, as before titles. The mode enters the index signature. |
+| `ROGO_TITLE_MODE` | What a chunk is embedded as. `title` (default): YAML front matter left out, and the note's title (its first level-one heading, else its file name) in the title slot of a model that has one. `titlefm`: the title, with the front matter kept in the text. `strip`: front matter left out, no title. `path`: the title followed by the chunk's heading path. `folder`: the file's folders followed by the title. `off`: the raw chunk, as before titles. The mode enters the index signature. |
+| `ROGO_LEX_WEIGHT`, `ROGO_AGREEMENT_WEIGHT` | For measuring fusion only: another lexical weight for `--hybrid` with `--term` (default 1.05), and another weight for the method that ranked a file lower (default 0.01). |
 | `ROGO_GGUF_FILE` | Load the GGUF from this file instead of the registry download, for trying another build of the same model. The file's path, size and mtime enter the index signature. |
 | `ROGO_TIMING=1` | Print one stderr line of index timings (walk, read and chunk, embed). |
 | `ROGO_EMBED_GGUF`, `ROGO_EMBED_ALIAS` | Build-time only, with the `embedded-model` feature: the GGUF to embed in the binary and its alias. |

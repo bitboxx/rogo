@@ -725,6 +725,7 @@ mod signature_tests {
             TitleMode::Off,
             TitleMode::Strip,
             TitleMode::Title,
+            TitleMode::TitleKeep,
             TitleMode::HeadingPath,
             TitleMode::FolderTitle,
         ];

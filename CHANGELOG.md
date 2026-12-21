@@ -34,9 +34,11 @@ All notable changes to this project will be documented in this file.
   and snippets do not change. The index signature does, so the next `--index`
   embeds every file again, once. On `bench/multilingual`, `--sem` and
   `--hybrid` go from 35 to 36 of 40 at rank 1. `ROGO_TITLE_MODE` selects the
-  variants this was measured against (`strip`, `path`, `folder`) and `off`,
-  the behaviour before, which keeps the signature before and so an existing
-  index. The `--embed` stream sends no title and keeps its signature.
+  variants this was measured against (`titlefm`, `strip`, `path`, `folder`)
+  and `off`, the behaviour before, which keeps the signature before and so an
+  existing index. The `--embed` stream sends no title and keeps its signature.
+- `ROGO_LEX_WEIGHT` and `ROGO_AGREEMENT_WEIGHT` set the two fusion weights of
+  `--hybrid` with `--term` for a measurement. The defaults do not change.
 - Minimum supported Rust is 1.89 (rusqlite 0.44).
 
 ## 2.2.0 - 2026-11-03
