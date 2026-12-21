@@ -467,6 +467,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "frostem"
+version = "3.20261220.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61f07c27b9bfdfdbc320ed717dcd49688ae0d1e69564fd0779cbe762a682f51d"
+
+[[package]]
 name = "futures-core"
 version = "0.3.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,6 +1177,7 @@ dependencies = [
  "blake3",
  "clap",
  "dirs 7.0.0",
+ "frostem",
  "half",
  "hf-hub",
  "ignore",

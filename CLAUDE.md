@@ -15,7 +15,7 @@ One crate at the repository root: `rogo`, a CLI for multilingual search over a f
    one with no `.rogo` fails saying to `mv` it over (the engine never moves
    anything); the index signature carries no name, so a moved index needs no
    rebuild.
-5. stdout carries results only; progress and banners go to stderr.
+5. stdout carries results only; progress and banners go to stderr. The `--hints` report is a result the caller asked for: it follows the hits on stdout and never changes them.
 6. The query daemon (`src/daemon.rs`, unix only) embeds queries and nothing
    else: the client sends bare query text, the daemon calls
    `embed::Embedder::embed_query` on its side (invariant 2 holds through it),

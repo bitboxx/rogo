@@ -12,6 +12,10 @@
 //! 4. One store: `.rogo/index.db`.
 //! 5. stdout carries results only.
 //!
+//! `--hints` adds a report after the results of `--lex` and `--hybrid`: what
+//! the index holds for each searched term (see `hints`). It is asked for by
+//! flag, goes to stdout with the results, and never changes them.
+//!
 //! `--sem` and `--hybrid` embed their query through a resident daemon (unix):
 //! the first search starts it, later ones connect, `ROGO_IN_PROCESS=1` embeds
 //! in the process instead. Indexing never uses it — it embeds documents in
@@ -42,6 +46,7 @@ mod daemon;
 mod embed;
 mod embed_stream;
 mod grep;
+mod hints;
 mod index;
 mod models;
 mod output;
@@ -96,6 +101,10 @@ struct Cli {
     /// Show scores in text output.
     #[arg(long)]
     scores: bool,
+    /// After --lex or --hybrid results: how many documents hold each searched term,
+    /// indexed words like it, and distinctive words of the best hits.
+    #[arg(long)]
+    hints: bool,
 
     // Regex mode
     /// Print line numbers with regex matches.
@@ -410,6 +419,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             };
             found += output::print_hits(&corpus, &hits, &out_opts)?;
+            if cli.hints && !cli.sem {
+                let hints = hints::hints(&store, &corpus, &query, &hits)?;
+                output::print_hints(&hints, &out_opts)?;
+            }
         } else {
             let (corpus, scope) = corpus::Corpus::plain(path)?;
             let opts = grep::GrepOptions {
@@ -478,6 +491,10 @@ fn warn_inert_flags(cli: &Cli) {
     // --sem and regex mode do not.
     if !cli.terms.is_empty() && (cli.sem || !ranked) {
         inert.push("--term");
+    }
+    // `--hints` reports on the lexical method's terms, so it needs one.
+    if cli.hints && (cli.sem || !ranked) {
+        inert.push("--hints");
     }
     for flag in inert {
         eprintln!("rogo: warning: {flag} has no effect in {mode} mode");

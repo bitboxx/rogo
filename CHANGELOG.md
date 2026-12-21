@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `--hints`, for `--lex` and `--hybrid`: after the results, how many documents
+  hold each searched term (0 for a term that matched nothing), up to five
+  indexed words like it (same Snowball stem in Dutch, English or Indonesian, a
+  compound of it, or for an absent term a word one letter away) and up to
+  eight distinctive words of the three best hits. One more line with
+  `--jsonl`/`--json`, an indented block in text mode. The ranking does not
+  change. `--index` now stores the keyword index's term list for it; an older
+  index gains the copy on its next `--index` and needs no rebuild.
 - `--embed [--model ALIAS]`: in-process JSONL query/document vectors for
   external indexes. Emits a model signature and vector width first, applies
   role prompts in rogo, flushes each response, and continues after bad lines.

@@ -18,7 +18,10 @@ use std::collections::HashMap;
 pub const DB_FILE: &str = "index.db";
 pub const SCHEMA_VERSION: i64 = 1;
 
-/// The schema. `fts` is contentless: it holds the BM25 index but not the text,
+/// The schema. `vocab` holds at most one row: the keyword index's term list
+/// as `hints::Vocabulary` lays it out, and a stamp of the keyword index it was
+/// read from. An index written before the table existed gains it, empty, the
+/// next time it is opened for writing. `fts` is contentless: it holds the BM25 index but not the text,
 /// which stays in the files. Its rowid is `files.id`. Columns are `path` then
 /// `content`, and ranking is `bm25(fts, 0.5, 1.0)`: the path counts half, as in
 /// the old engine. The tokenizer keeps diacritics, as tantivy's default did, so
@@ -47,6 +50,11 @@ CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
     path, content, content = '', contentless_delete = 1,
     tokenize = 'unicode61 remove_diacritics 0'
+);
+CREATE TABLE IF NOT EXISTS vocab (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    stamp BLOB NOT NULL,
+    terms BLOB NOT NULL
 );
 ";
 
@@ -535,6 +543,83 @@ impl Store {
         Ok(out)
     }
 
+    /// How many files the index holds.
+    pub fn file_count(&self) -> Result<usize> {
+        let files: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?;
+        Ok(files as usize)
+    }
+
+    /// How many files match one FTS5 MATCH expression.
+    pub fn phrase_docs(&self, match_expr: &str) -> Result<u32> {
+        let docs: i64 = self.conn.query_row(
+            "SELECT count(*) FROM fts WHERE fts MATCH ?1",
+            params![match_expr],
+            |r| r.get(0),
+        )?;
+        Ok(docs as u32)
+    }
+
+    /// Every term of the keyword index with the number of files that hold it,
+    /// read from the index itself. Slower than a search: FTS5 walks every
+    /// term's whole posting list to count.
+    pub fn vocabulary_rows(&self) -> Result<Vec<(String, u32)>> {
+        vocabulary_rows(&self.conn)
+    }
+
+    /// The vocabulary `--index` stored, when it was made from the keyword
+    /// index as it is now. `None` otherwise, and for an index written before
+    /// one was kept.
+    pub fn stored_vocabulary(&self) -> Result<Option<Vec<u8>>> {
+        let table: i64 = self.conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'vocab'",
+            [],
+            |r| r.get(0),
+        )?;
+        if table == 0 {
+            return Ok(None);
+        }
+        let row: Option<(Vec<u8>, Vec<u8>)> = self
+            .conn
+            .query_row("SELECT stamp, terms FROM vocab WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((stamp, terms)) = row else {
+            return Ok(None);
+        };
+        Ok((stamp == fts_stamp(&self.conn)?).then_some(terms))
+    }
+
+    /// Store the vocabulary again when the keyword index moved since the last
+    /// copy, or there is none: `build` turns the index's terms into the bytes
+    /// to keep. One transaction reads the stamp, the terms and writes both,
+    /// so a copy can never carry the stamp of another state. Returns whether
+    /// it wrote.
+    pub fn refresh_vocabulary(
+        &mut self,
+        build: impl FnOnce(Vec<(String, u32)>) -> Vec<u8>,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stamp = fts_stamp(&tx)?;
+        let stored: Option<Vec<u8>> = tx
+            .query_row("SELECT stamp FROM vocab WHERE id = 1", [], |r| r.get(0))
+            .optional()?;
+        if stored.as_deref() == Some(stamp.as_slice()) {
+            return Ok(false);
+        }
+        let terms = build(vocabulary_rows(&tx)?);
+        tx.execute(
+            "INSERT OR REPLACE INTO vocab (id, stamp, terms) VALUES (1, ?1, ?2)",
+            params![stamp, terms],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn stats(&self) -> Result<IndexStats> {
         let files: i64 = self
             .conn
@@ -566,6 +651,43 @@ impl Store {
             db_bytes: db,
         })
     }
+}
+
+/// The keyword index's terms and document counts, through an `fts5vocab`
+/// table. It lives in the temp schema, so a read-only connection can make it
+/// and the index file is not touched.
+fn vocabulary_rows(conn: &Connection) -> Result<Vec<(String, u32)>> {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.rogo_vocab USING fts5vocab(main, fts, row)",
+    )?;
+    let mut stmt = conn.prepare("SELECT term, doc FROM temp.rogo_vocab")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (term, docs) = row?;
+        out.push((term, docs as u32));
+    }
+    Ok(out)
+}
+
+/// What state the keyword index is in, as far as its terms go: a hash of the
+/// two FTS5 records every write to it rewrites, the averages (row and token
+/// totals) and the structure (which segments exist, with their write and
+/// delete counters), and of the vocabulary's own format version.
+fn fts_stamp(conn: &Connection) -> Result<Vec<u8>> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&crate::hints::VOCAB_FORMAT.to_le_bytes());
+    let mut stmt =
+        conn.prepare("SELECT id, block FROM fts_data WHERE id IN (1, 10) ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let block: Vec<u8> = row.get(1)?;
+        hasher.update(&id.to_le_bytes());
+        hasher.update(&(block.len() as u64).to_le_bytes());
+        hasher.update(&block);
+    }
+    Ok(hasher.finalize().as_bytes().to_vec())
 }
 
 /// `%` and `_` escaped for a `LIKE ... ESCAPE '\'` pattern.

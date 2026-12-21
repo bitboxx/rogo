@@ -130,6 +130,8 @@ Flags for the ranked modes:
 - `--threshold F`: minimum semantic score, -1.0 to 1.0. Default: the model's
   own value, since scores are not comparable across models.
 - `--scores`: show scores in text output.
+- `--hints`: after the results of `--lex` or `--hybrid`, report which words
+  the index holds, see [Hints](#hints).
 - `--jsonl`, `--json`, `--no-snippet`: output format, see below.
 
 Regex mode takes the grep flags:
@@ -191,6 +193,58 @@ failures exit nonzero. Diagnostics stay on stderr.
 `--json` prints the same results under the old engine's field names (`file`,
 `lang`, `preview`, `model`), one object per line, for scripts that read the
 old format.
+
+## Hints
+
+The lexical method matches whole words, so a term the files do not hold does
+nothing: `garden` does not match `gardens`, and the head of a compound does
+not match the compound. `--hints` leaves the ranking as it is and reports
+what the index holds instead, so a caller can search again with the corpus's
+own words:
+
+```bash
+rogo --hybrid --term garden --term 'raised beds' --hints 'how do I look after the garden'
+```
+
+```text
+hints:
+  garden: 0 documents; indexed words like it: gardener 1, gardens 1
+  raised beds: 1 document
+  raised: 1 document
+  beds: 1 document
+  the best hits also use: mulch 2, shed 2, trowel 2, and 3
+```
+
+- Each term the lexical method searched, with the number of documents that
+  hold it; 0 means the term matched nothing. A multi-word term is counted as
+  a phrase, and its words of four letters or more on their own, as the search
+  itself treats them.
+- Up to five indexed words like the term, each with its document count:
+  words with the same Snowball stem (Dutch, English, Indonesian), compounds
+  that start or end with the term, and, for a term no document holds, words
+  one letter away. A term that more than a tenth of the documents hold gets
+  no list.
+- Up to eight distinctive words of the three best hits that the query and
+  the terms lack, each in at least two documents and at most one in twenty
+  (a corpus of a few files, like this one, lets a common word through).
+
+The lists are leads, not corrections: a stemmer made for one language also
+runs over the words of the others. Counts are over the whole index, also when
+the search covers a subdirectory.
+
+With `--jsonl` or `--json` the report is one more line after the results, an
+object whose only key is `hints` (shortened here):
+
+```json
+{"hints":{"terms":[{"docs":0,"related":[{"docs":1,"why":"stem","word":"gardener"},{"docs":1,"why":"stem","word":"gardens"}],"term":"garden"},{"docs":1,"related":[],"term":"raised beds"}],"top_hit_words":[{"docs":2,"word":"mulch"},{"docs":2,"word":"shed"}]}}
+```
+
+`why` is `stem`, `compound` (the rest of the word is itself an indexed word),
+`affix` (starts or ends with the term) or `spelling`. A search that matches
+nothing still prints the report. `--index` stores the term list the report
+reads; on an index written by an older rogo the report is the same and takes
+longer (it reads every term out of the keyword index), until the next
+`--index`.
 
 ## Keeping the index current
 

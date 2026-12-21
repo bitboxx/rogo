@@ -10,6 +10,9 @@
 //! ```
 //!
 //! `snippet` is absent with `--no-snippet`; `signals` only on hybrid hits.
+//! With `--hints` one more line follows the results in both JSON forms, an
+//! object whose only key is `hints` (see `hints::Hints`), so a consumer that
+//! did not ask for it never meets it.
 //! `--json` and the plain text form keep what `tests/e2e_contract.rs` pins:
 //! `--json` objects carry `file`, `span`, `lang` (the capitalised variant
 //! name), `symbol` (null), `score`, `signals` (always present, null ranks
@@ -114,7 +117,11 @@ struct SignalsJson {
 
 /// Read the hit's snippet out of its file through `corpus.abs`, clamped to the
 /// file's real length so a stale span degrades instead of panicking.
-fn snippet(corpus: &Corpus, rel: &crate::corpus::RelPath, chunk: &crate::chunk::Chunk) -> String {
+pub fn snippet(
+    corpus: &Corpus,
+    rel: &crate::corpus::RelPath,
+    chunk: &crate::chunk::Chunk,
+) -> String {
     let Ok(bytes) = std::fs::read(corpus.abs(rel)) else {
         return String::new();
     };
@@ -193,6 +200,47 @@ pub fn print_hits(corpus: &Corpus, hits: &[Hit], opts: &OutputOptions) -> Result
         printed += 1;
     }
     Ok(printed)
+}
+
+/// Print the `--hints` report after the results. JSON and JSONL get one more
+/// line, an object whose only key is `hints`; text gets an indented block.
+pub fn print_hints(hints: &crate::hints::Hints, opts: &OutputOptions) -> Result<()> {
+    if opts.format != Format::Text {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({ "hints": hints }))?
+        );
+        return Ok(());
+    }
+    let list = |words: &mut dyn Iterator<Item = (&str, u32)>| {
+        words
+            .map(|(word, docs)| format!("{word} {docs}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("hints:");
+    for term in &hints.terms {
+        let docs = match term.docs {
+            1 => "1 document".to_string(),
+            n => format!("{n} documents"),
+        };
+        if term.related.is_empty() {
+            println!("  {}: {docs}", term.term);
+        } else {
+            let related = list(&mut term.related.iter().map(|r| (r.word.as_str(), r.docs)));
+            println!("  {}: {docs}; indexed words like it: {related}", term.term);
+        }
+    }
+    if !hints.top_hit_words.is_empty() {
+        let words = list(
+            &mut hints
+                .top_hit_words
+                .iter()
+                .map(|w| (w.word.as_str(), w.docs)),
+        );
+        println!("  the best hits also use: {words}");
+    }
+    Ok(())
 }
 
 /// The first line of a chunk preview, so a text-mode result stays one line

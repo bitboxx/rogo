@@ -248,6 +248,7 @@ pub fn update(corpus: &Corpus, opts: &IndexOptions) -> Result<IndexReport> {
     }
 
     report.keyword_index_rebuilt = repair_fts_totals(corpus, &mut store)?;
+    refresh_vocabulary(&mut store)?;
 
     if timing {
         eprintln!("timing: walk {t_walk:?}, read+chunk {t_readwrite:?}, embed {t_embedding:?}");
@@ -349,7 +350,18 @@ pub fn add_file(corpus: &Corpus, rel: &RelPath, opts: &IndexOptions) -> Result<I
         report.added += 1;
     }
     report.keyword_index_rebuilt = repair_fts_totals(corpus, &mut store)?;
+    refresh_vocabulary(&mut store)?;
     Ok(report)
+}
+
+/// Keep the stored copy of the keyword index's term list (what `--hints`
+/// reads) in step with the index: written again whenever the keyword index
+/// moved, or when the index has none yet, and left alone otherwise.
+fn refresh_vocabulary(store: &mut Store) -> Result<()> {
+    store
+        .refresh_vocabulary(|rows| crate::hints::Vocabulary::build(rows).as_bytes().to_vec())
+        .context("refresh_vocabulary")?;
+    Ok(())
 }
 
 fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
@@ -458,6 +470,44 @@ mod tests {
                 .files()
                 .unwrap()
                 .contains_key(&RelPath::new(std::path::Path::new("gone.md")).unwrap())
+        );
+    }
+
+    /// `--index` leaves the term list `--hints` reads in the store, made from
+    /// the keyword index as that run left it: a search then finds a current
+    /// copy and does not have to read the term list out of the index itself.
+    #[test]
+    fn update_stores_the_vocabulary_of_the_keyword_index() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let corpus = Corpus::for_index(dir.path()).unwrap();
+        let path = dir.path().join("note.md");
+        std::fs::write(&path, "quokka burrow\n").unwrap();
+        let stat = std::fs::metadata(&path).unwrap();
+        // The stat the index holds matches the file, so the run embeds
+        // nothing and needs no model.
+        let rec = FileRecord {
+            rel: RelPath::new(std::path::Path::new("note.md")).unwrap(),
+            hash: "h".to_string(),
+            size: stat.len(),
+            mtime_ns: mtime_ns(&stat),
+        };
+        let mut store = Store::open_write(&corpus, &IndexMeta::for_model(spec())).unwrap();
+        store.put_file(&rec, "quokka burrow\n", &[], &[]).unwrap();
+        assert!(store.stored_vocabulary().unwrap().is_none());
+        drop(store);
+
+        let report = update(&corpus, &IndexOptions::default()).unwrap();
+        assert_eq!(report.unchanged, 1, "{report:?}");
+        let store = Store::open_read(&corpus).unwrap().unwrap();
+        let stored = store
+            .stored_vocabulary()
+            .unwrap()
+            .and_then(crate::hints::Vocabulary::from_stored)
+            .expect("a current copy after --index");
+        assert_eq!(stored.docs("quokka"), 1);
+        assert_eq!(
+            stored,
+            crate::hints::Vocabulary::build(store.vocabulary_rows().unwrap())
         );
     }
 

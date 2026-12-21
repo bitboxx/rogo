@@ -66,10 +66,25 @@ pub struct Hit {
 /// The FTS5 MATCH expression: the terms as quoted phrases joined by OR, or the
 /// query's words as quoted tokens joined by OR. Quotes inside are doubled.
 pub fn fts_query(q: &Query) -> String {
+    lexical_parts(q)
+        .iter()
+        .map(|part| fts_phrase(part))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// One FTS5 phrase: quoted, quotes inside doubled.
+pub fn fts_phrase(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// What the lexical method searches, each part matched as a phrase and any
+/// one of them enough: the terms and the longer words of a multi-word term,
+/// or without terms the query's words.
+pub fn lexical_parts(q: &Query) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
-    let phrase = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     if q.terms.is_empty() {
-        parts.extend(query_tokens(&q.text).into_iter().map(|t| phrase(&t)));
+        parts.extend(query_tokens(&q.text));
     } else {
         for term in &q.terms {
             // As the old engine did: a quote or backslash becomes a space, so
@@ -79,7 +94,7 @@ pub fn fts_query(q: &Query) -> String {
             if clean.is_empty() {
                 continue;
             }
-            parts.push(phrase(clean));
+            parts.push(clean.to_string());
             // The words of a multi-word term also count on their own, since
             // an exact phrase is rare; BM25 does the weighting.
             let words: Vec<&str> = clean.split_whitespace().collect();
@@ -88,12 +103,12 @@ pub fn fts_query(q: &Query) -> String {
                     words
                         .into_iter()
                         .filter(|w| w.chars().count() > 3)
-                        .map(phrase),
+                        .map(str::to_string),
                 );
             }
         }
     }
-    parts.join(" OR ")
+    parts
 }
 
 /// The words a query searches, as the FTS5 tokenizer will see them: split on
