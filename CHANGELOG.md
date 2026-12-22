@@ -23,15 +23,18 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The index schema is version 2: the keyword table has a third column. The
-  first `--index`, `--add` or `--enrich-import` on an index from 2.3.0 or
+  first `--index`, `--add` or `--enrich-import` on an index from 2.3.1 or
   earlier writes the keyword table again from the files, which takes seconds;
   chunks and vectors are kept and nothing is embedded again. The `--index`
   summary then ends in "keyword index rebuilt". A file that changed on disk
   since it was indexed has no keyword entry until an `--index` run, which
   reads it again whatever its size and time say; the semantic method finds
-  it meanwhile. Searches read an index that is not upgraded yet. rogo 2.3.0 and earlier refuse an upgraded index
-  and name `--clean`, which would embed everything again: do not go back to
-  an older rogo on an upgraded index without a copy of `.rogo/index.db`.
+  it meanwhile. Searches read an index that is not upgraded yet. rogo 2.3.1
+  and earlier refuse an upgraded index and name `--clean`, which would embed
+  everything again: do not go back to an older rogo on an upgraded index
+  without a copy of `.rogo/index.db`.
+
+## 2.3.1 - 2026-12-22
 
 ### Fixed
 
@@ -52,6 +55,12 @@ All notable changes to this project will be documented in this file.
   signature: a search refuses it and names `rogo --index`, which rebuilds it.
   A model is now refused at load when its GGUF declares a pooling other than
   the one in rogo's registry.
+
+### Documentation
+
+- The README has a "System requirements" section: what the release binaries
+  need to start, how much memory and disk rogo takes, and what indexing and
+  search cost with and without a GPU, measured.
 
 ## 2.3.0 - 2026-12-22
 

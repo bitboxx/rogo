@@ -268,7 +268,7 @@ rogo: warning: index is stale (3 files added, changed or gone); run `rogo --inde
 - `rogo --clean-orphans [DIR]`: accepted for compatibility; the store cannot
   hold orphans, so this just runs an index update.
 
-An index written by rogo 2.3.0 or earlier is upgraded by the first command
+An index written by rogo 2.3.1 or earlier is upgraded by the first command
 that writes it, best an `--index`: the keyword table is written again from
 the files, which takes seconds, and nothing is embedded again. Searches read
 such an index before it is upgraded. An older rogo refuses an upgraded one.
