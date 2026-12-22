@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Embedding on the CPU ran on every logical core, efficiency cores included,
+  and so did a single query. A decode waits at each step for its slowest
+  thread, so on an Apple M1 Ultra (16 performance and 4 efficiency cores) a
+  search with `ROGO_QUERY_DEVICE=cpu` took a median of 11.7 s instead of
+  50 ms while other jobs ran. A query now decodes on at most 8 threads, and
+  indexing uses the performance cores where the system names them (macOS on
+  Apple silicon) and every logical core elsewhere. A 6-core, 12-thread Ryzen
+  without a GPU indexes at the same rate as before and answers a search in
+  21 ms instead of 24.
 - `granite-gguf` and `bge-m3-gguf` pooled their vectors by the mean of all
   tokens. Both models pool by their first ([CLS]) token, as their model cards
   and GGUF files say. On `bench/multilingual`, rank 1 goes from 24/40 to 28/40
