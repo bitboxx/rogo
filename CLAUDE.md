@@ -8,7 +8,8 @@ One crate at the repository root: `rogo`, a CLI for multilingual search over a f
 
 1. A document is its root-relative path (`corpus::RelPath`), everywhere: both ranked methods return it, fusion compares it, output prints it. The working directory never matters.
 2. The model's prompts are applied in `embed` and nowhere else.
-3. Search never writes the index. `--index`, `--add` and `--clean` do.
+3. Search never writes the index. `--index`, `--add` and `--clean` do, and so
+   do `--enrich-import` and `--enrich-clear`.
 4. One store: `.rogo/index.db` (SQLite, WAL, contentless FTS5 for BM25, f16
    vectors). A `.ckq` left by ckq 2.0 is legacy, treated like a legacy `.ck`:
    skipped by the walker, left alone by `--clean`, and a command that finds
@@ -26,6 +27,26 @@ One crate at the repository root: `rogo`, a CLI for multilingual search over a f
    exits after `ROGO_DAEMON_IDLE_SECS` idle (default 900; the tests set 60 in
    `tests/common`). `ROGO_IN_PROCESS=1` skips the daemon; an unreachable one
    falls back to in-process embedding with one stderr warning.
+
+## Enrichment terms
+
+`src/enrich.rs` is the whole rule set: the chunk hash, how terms are cleaned,
+and the filter. rogo holds no generator and must not grow one; terms come in
+through `--enrich-import`, keyed by the hash of the chunk text. Three things
+to keep true:
+
+- An index without terms ranks exactly as one from before the column existed
+  (`without_terms_the_ranking_is_what_it_was_before_the_column_existed`).
+- A keyword row is only ever written with the text its chunks were cut from
+  (`store::indexed_text`), and `enrich_files.col` is the only record of what a
+  row's third column holds: write both in one transaction.
+- One filter rule looks at the whole corpus, so every command that writes
+  files ends with `Store::fill_enrichment`.
+
+The schema version is 2. `Store::open_write` upgrades a version 1 index in
+place (keyword table rebuilt from the files, vectors kept) and a search reads
+one as it is; any later schema change needs the same two paths or a rebuild
+message.
 
 ## Build and test
 

@@ -8,9 +8,15 @@
 //!    methods return it, fusion compares it, output prints it through
 //!    `Corpus::display`. The working directory never matters.
 //! 2. The model's prompts are applied in `embed` and nowhere else.
-//! 3. Search never writes the index. `--index`, `--add` and `--clean` do.
+//! 3. Search never writes the index. `--index`, `--add` and `--clean` do, and
+//!    so do `--enrich-import` and `--enrich-clear`.
 //! 4. One store: `.rogo/index.db`.
 //! 5. stdout carries results only.
+//!
+//! The keyword method can also match enrichment terms: search words that a
+//! generator outside rogo wrote for a chunk and that `--enrich-import` stored
+//! (see `enrich`). They sit in a third keyword column at a tenth of the
+//! text's weight, and an index without them ranks as it always did.
 //!
 //! `--sem` and `--hybrid` embed their query through a resident daemon (unix):
 //! the first search starts it, later ones connect, `ROGO_IN_PROCESS=1` embeds
@@ -41,6 +47,7 @@ mod corpus;
 mod daemon;
 mod embed;
 mod embed_stream;
+mod enrich;
 mod grep;
 mod index;
 mod models;
@@ -170,6 +177,17 @@ struct Cli {
     /// Embedding model alias for --index or --embed (default: gemma-q4, or the index's own).
     #[arg(long, value_name = "ALIAS")]
     model: Option<String>,
+
+    // Enrichment terms
+    /// Print the chunks that have no enrichment terms, as JSON lines (hash, path, text).
+    #[arg(long = "enrich-export", group = "command")]
+    enrich_export: bool,
+    /// Store enrichment terms from JSON lines ({"hash": ..., "terms": [...]}; - for stdin).
+    #[arg(long = "enrich-import", value_name = "FILE", group = "command")]
+    enrich_import: Option<PathBuf>,
+    /// Remove all enrichment terms.
+    #[arg(long = "enrich-clear", group = "command")]
+    enrich_clear: bool,
 
     // Daemon (unix); hidden: started by rogo itself, not by users
     /// Run as the query daemon for `--sem`/`--hybrid` (started by rogo itself).
@@ -320,6 +338,68 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         return status(&cli);
     }
 
+    // ---- Enrichment terms -------------------------------------------------
+    if cli.enrich_export {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        for path in command_targets(&cli) {
+            let corpus = corpus::Corpus::for_command(&path)?;
+            let report = index::enrich_export(&corpus, &mut out)?;
+            if !cli.quiet {
+                eprintln!("exported: {} chunks without terms", report.chunks);
+                if report.files_skipped > 0 {
+                    eprintln!(
+                        "rogo: warning: {} files changed since they were indexed and were \
+                         left out; run `rogo --index`",
+                        report.files_skipped
+                    );
+                }
+            }
+        }
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if let Some(file) = &cli.enrich_import {
+        let name = file.display().to_string();
+        let rows = if file.as_os_str() == "-" {
+            index::read_terms(std::io::stdin().lock(), "stdin")?
+        } else {
+            let input =
+                std::fs::File::open(file).map_err(|e| anyhow::anyhow!("reading {name}: {e}"))?;
+            index::read_terms(std::io::BufReader::new(input), &name)?
+        };
+        for path in command_targets(&cli) {
+            let corpus = corpus::Corpus::for_command(&path)?;
+            let fill = index::enrich_import(&corpus, &rows)?;
+            if !cli.quiet {
+                eprintln!(
+                    "imported: terms for {} chunks; {} files carry terms, {} keyword rows rewritten",
+                    rows.len(),
+                    fill.files_with_terms,
+                    fill.rows_rewritten
+                );
+            }
+            warn_deferred(&cli, &fill);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if cli.enrich_clear {
+        for path in command_targets(&cli) {
+            let corpus = corpus::Corpus::for_command(&path)?;
+            let fill = index::enrich_clear(&corpus)?;
+            if !cli.quiet {
+                eprintln!(
+                    "enrichment terms cleared: {} keyword rows rewritten",
+                    fill.rows_rewritten
+                );
+            }
+            warn_deferred(&cli, &fill);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     // ---- Search ----------------------------------------------------------
     let Some(pattern) = cli.pattern.clone() else {
         anyhow::bail!("a query is required; see rogo --help");
@@ -440,6 +520,19 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The one line an enrichment command prints when it had to leave files as
+/// they were: their keyword rows can only be rewritten with the text that
+/// was indexed, and the file on disk is no longer that.
+fn warn_deferred(cli: &Cli, fill: &store::EnrichFill) {
+    if !cli.quiet && fill.files_deferred > 0 {
+        eprintln!(
+            "rogo: warning: {} files changed since they were indexed and keep their old \
+             terms; run `rogo --index`",
+            fill.files_deferred
+        );
+    }
+}
+
 /// One stderr line per flag that does nothing in the chosen mode, so a user
 /// narrowing a semantic search with `--term` hears that nothing happened.
 /// Not an error — grep-style muscle memory keeps working — and `-n` and `-l`
@@ -530,6 +623,12 @@ fn status(cli: &Cli) -> anyhow::Result<ExitCode> {
             Some(s) => Some(s.meta()?),
             None => None,
         };
+        // Chunk texts that have enrichment terms stored, and files whose
+        // keyword row carries at least one.
+        let (enriched_texts, enriched_files) = match &store {
+            Some(s) => s.enrichment_counts()?,
+            None => (0, 0),
+        };
         if cli.status_json {
             let json = serde_json::json!({
                 "path": corpus.root.display().to_string(),
@@ -540,6 +639,10 @@ fn status(cli: &Cli) -> anyhow::Result<ExitCode> {
                 "embedded_chunks": stats.embedded_chunks,
                 "total_size_bytes": stats.source_bytes,
                 "index_size_bytes": stats.db_bytes,
+                "enrichment": {
+                    "chunk_texts": enriched_texts,
+                    "files": enriched_files,
+                },
                 "model": meta.as_ref().map(|m| serde_json::json!({
                     "name": m.model_repo,
                     "alias": m.model_alias,
@@ -564,6 +667,12 @@ fn status(cli: &Cli) -> anyhow::Result<ExitCode> {
             eprintln!(
                 "  Model: {} (alias '{}', {} dims)",
                 m.model_repo, m.model_alias, m.dims
+            );
+        }
+        if enriched_texts > 0 {
+            eprintln!(
+                "  Enrichment terms: for {enriched_texts} chunk texts, in the keyword rows of \
+                 {enriched_files} files"
             );
         }
         if cli.status_verbose {

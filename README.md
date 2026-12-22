@@ -211,12 +211,77 @@ rogo: warning: index is stale (3 files added, changed or gone); run `rogo --inde
 - `rogo --clean-orphans [DIR]`: accepted for compatibility; the store cannot
   hold orphans, so this just runs an index update.
 
+An index written by rogo 2.3.0 or earlier is upgraded by the first command
+that writes it, best an `--index`: the keyword table is written again from
+the files, which takes seconds, and nothing is embedded again. Searches read
+such an index before it is upgraded. An older rogo refuses an upgraded one.
+
 Each model's vectors live in their own space, so the index records a
 signature of the model, its prompts, its pooling and the chunker version.
 `rogo --index --model ALIAS` switches models and rebuilds the whole index; a
 search against an index whose signature does not match the binary's current
 settings refuses and names `rogo --index`. The default model is `gemma-q4`,
 or the index's own model when one exists.
+
+## Enrichment terms
+
+The keyword method finds a file only by a word the file holds. A note that
+says "ISS" is not found by "space station", and a Spanish note is not found by
+an English word. Enrichment terms close part of that gap: for each chunk, a
+generator that you run yourself (a language model, a thesaurus, a script)
+writes the words a searcher could type that the text lacks, and rogo matches
+them in a third keyword column that counts for a tenth of the text. rogo
+holds no generator and calls none.
+
+```bash
+rogo --enrich-export > todo.jsonl          # the chunks that have no terms yet
+your-generator < todo.jsonl > terms.jsonl  # anything that writes the rows below
+rogo --enrich-import terms.jsonl           # store them and fill the keyword index
+```
+
+`--enrich-export [DIR]` prints one line per chunk text that has no terms:
+
+```json
+{"hash": "e2b42fc4583124f8bf536116d7a264c1", "path": "sky/iss.md", "text": "La ISS pasa sobre Madrid a las nueve. Ana prepara el telescopio."}
+```
+
+`--enrich-import FILE [DIR]` (`-` reads stdin) takes one line per chunk text:
+
+```json
+{"hash": "e2b42fc4583124f8bf536116d7a264c1", "terms": ["space station", "observatory", "low orbit"]}
+```
+
+`terms` is an array, or one string with the terms separated by commas,
+semicolons or line ends, the way a model writes them. Other fields are
+ignored. An empty list is an answer too: that chunk is not exported again. A
+hash given twice takes the later terms, and a bad line fails the whole file
+by its number before anything is stored.
+
+- **The key is the text.** `hash` is BLAKE2b with a 16-byte digest over the
+  chunk's UTF-8 bytes, in hex: `hashlib.blake2b(text.encode(),
+  digest_size=16).hexdigest()` in Python. An unchanged chunk keeps its terms
+  when its file moves or other parts of the file change. An edited chunk has
+  none until the generator ran again, and is found as before in the meantime.
+  Terms for a text that no chunk has now stay stored and reach no file. They
+  survive a rebuild of the index for another model; `--clean` removes them
+  with the index, so keep the generator's output if it was expensive to make.
+- **What reaches the column.** Terms are lowercased and cut into words at
+  anything that is not a letter or a digit. A term of more than three words
+  (or 48 characters) is dropped, so is a term that is a phrase of its own
+  chunk, and so is a term that more than 5% of the files would carry. The
+  last rule looks at the whole corpus, so rogo applies it again at the end of
+  every `--index`, `--add` and `--enrich-import`.
+- **Without terms nothing changes.** An index with no terms ranks exactly as
+  before, and `rogo --enrich-clear [DIR]` returns one to that state.
+  `--status` says for how many chunk texts terms are stored and how many
+  files carry some; `--status-json` has them under `enrichment`.
+- **A changed file waits.** Export and import read the files to get the chunk
+  texts. A file that changed since it was indexed is left out with a warning;
+  run `rogo --index` first.
+
+Search itself has no new flag: `--lex` and `--hybrid` match their words and
+`--term` phrases in the path, the text and the terms alike. The semantic
+method does not see the terms.
 
 ## The query daemon
 

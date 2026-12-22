@@ -6,7 +6,9 @@
 //! - Lexical ranks files. Without `--term` it searches the query's words; with
 //!   `--term` it searches the terms instead, each as a phrase, any of them.
 //!   Scores are normalised so the best file is 1.0. The span shown is the
-//!   file's chunk with the most matches.
+//!   file's chunk with the most matches. A word or phrase matches in the
+//!   path, the text or the enrichment terms (see `enrich`), weighted 0.5, 1.0
+//!   and 0.1; a file found by its terms alone shows its first line.
 //! - Semantic ranks chunks by cosine similarity and keeps those at or above
 //!   the threshold (the model's own unless `--threshold`).
 //! - Hybrid fuses per file by CombMAX over weighted reciprocal ranks: a rank r

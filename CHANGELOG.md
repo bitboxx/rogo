@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- Enrichment terms for the keyword method. `--enrich-export` prints the chunks
+  that have no terms as JSON lines (hash, path, text). A generator that you
+  run yourself, for example a language model, writes search words for each:
+  synonyms, translations, written-out abbreviations. `--enrich-import FILE`
+  stores them by a hash of the chunk text, and `--enrich-clear` removes them.
+  The terms go into a third keyword column that counts for a tenth of the
+  text, after a filter: at most three words, not a phrase of the term's own
+  chunk, and not carried by more than 5% of the files. `--lex` and `--hybrid`
+  then find a file by a word it does not hold. rogo contains no generator and
+  calls none, and an index without terms ranks exactly as before. See
+  "Enrichment terms" in the README.
+- `--status` and `--status-json` say for how many chunk texts terms are stored
+  and how many files carry some (`enrichment.chunk_texts`, `enrichment.files`).
+
+### Changed
+
+- The index schema is version 2: the keyword table has a third column. The
+  first `--index`, `--add` or `--enrich-import` on an index from 2.3.0 or
+  earlier writes the keyword table again from the files, which takes seconds;
+  chunks and vectors are kept and nothing is embedded again. The `--index`
+  summary then ends in "keyword index rebuilt". A file that changed on disk
+  since it was indexed has no keyword entry until an `--index` run, which
+  reads it again whatever its size and time say; the semantic method finds
+  it meanwhile. Searches read an index that is not upgraded yet. rogo 2.3.0 and earlier refuse an upgraded index
+  and name `--clean`, which would embed everything again: do not go back to
+  an older rogo on an upgraded index without a copy of `.rogo/index.db`.
+
 ## 2.3.0 - 2026-12-22
 
 ### Added
