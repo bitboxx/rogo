@@ -117,6 +117,12 @@ const PER_SEQ: u32 = 2048;
 /// 150-200 ms even for ten tokens, because the encoder attends over the whole
 /// KV cache size.
 const QUERY_CTX: u32 = 512;
+/// Most threads a query decodes on. A query is 10 to 30 tokens: spread over
+/// more threads, each does too little work between two barriers, where they
+/// spin. Measured 22 Dec 2026, gemma-q4 on the CPU, 200 queries per count,
+/// median ms: M1 Ultra (shared, load 16 to 39) 9.1 at 4, 6.9 at 8, 10.0 at
+/// 16, 495 at 20; Ryzen 5 PRO 4650G (idle) 18.5 at 4, 13.8 at 8, 13.1 at 12.
+const QUERY_THREADS: usize = 8;
 
 impl LlamaEmbedder {
     pub fn load(spec: &'static ModelSpec, device: Device) -> Result<Self> {
@@ -188,11 +194,14 @@ fn start_worker(
             let ctx_budget = max_length as u32 * MAX_SEQ as u32;
             let pooling = pooling_of(spec);
             let mut ctx = model
-                .new_context(backend, context_params(ctx_budget, MAX_SEQ as u32, pooling))
+                .new_context(
+                    backend,
+                    context_params(ctx_budget, MAX_SEQ as u32, pooling, THREADS.batch),
+                )
                 .map_err(|e| anyhow!("llama context: {e}"))?;
             let q_budget = (max_length as u32).clamp(1, QUERY_CTX);
             let mut query_ctx = model
-                .new_context(backend, context_params(q_budget, 1, pooling))
+                .new_context(backend, context_params(q_budget, 1, pooling, THREADS.query))
                 .map_err(|e| anyhow!("llama query context: {e}"))?;
 
             register_exit_hook();
@@ -269,11 +278,15 @@ fn context_params(
     budget: u32,
     seqs: u32,
     pooling: llama_cpp_2::context::params::LlamaPoolingType,
+    threads: i32,
 ) -> llama_cpp_2::context::params::LlamaContextParams {
     let n = NonZeroU32::new(budget).expect("non-zero context");
     llama_cpp_2::context::params::LlamaContextParams::default()
         .with_n_ctx(Some(n))
-        .with_n_threads_batch(threads())
+        // A decode of more than one token uses `n_threads_batch`; set both
+        // so that no decode falls back to llama.cpp's default of four.
+        .with_n_threads(threads)
+        .with_n_threads_batch(threads)
         .with_embeddings(true)
         // Without these the context defaults to one sequence and a small
         // batch, and adding more sequences aborts in decode.
@@ -285,10 +298,71 @@ fn context_params(
         .with_pooling_type(pooling)
 }
 
-fn threads() -> i32 {
-    std::thread::available_parallelism()
-        .map(|n| n.get() as i32)
-        .unwrap_or(1)
+/// CPU threads for the two contexts. They matter on the CPU only: on a GPU
+/// the layers run there and these threads have next to nothing to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Threads {
+    /// The query context: one short text.
+    query: i32,
+    /// The indexing context: up to [`MAX_SEQ`] chunks of up to 1,024 tokens.
+    batch: i32,
+}
+
+static THREADS: LazyLock<Threads> = LazyLock::new(|| {
+    let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+    Threads::for_cores(logical, performance_cores())
+});
+
+impl Threads {
+    /// `logical`: the cores this process may use (`available_parallelism`,
+    /// which counts affinity and cgroup limits). `performance`: how many of
+    /// them are performance cores, where the system says.
+    ///
+    /// A decode waits at every barrier for its slowest thread, so a thread on
+    /// an efficiency core holds back all the others: indexing takes the
+    /// performance cores only, as llama.cpp's own tools do on Apple silicon.
+    /// Where the cores are alike, every logical core stays in. Measured
+    /// 22 Dec 2026, gemma-q4 on the CPU, full-size chunks, median chunks/s
+    /// of five interleaved runs: Ryzen 5 PRO 4650G (6 cores, 12 threads,
+    /// idle) 1.23 on 6 threads, 1.29 on 8, 1.38 on 12; M1 Ultra (16
+    /// performance and 4 efficiency cores, shared with other jobs) 0.26 on
+    /// 20, 0.91 on 16. 12 threads did better still on that Mac (3.3), where
+    /// the other jobs held cores, which no fixed count can know about; the
+    /// idle Mac was not measured. On Metal, where a Mac indexes, the count
+    /// made no difference (17 to 19 chunks/s from 8 to 20 threads).
+    fn for_cores(logical: usize, performance: Option<usize>) -> Self {
+        let batch = performance.map_or(logical, |p| p.min(logical)).max(1);
+        Self {
+            query: batch.min(QUERY_THREADS) as i32,
+            batch: batch as i32,
+        }
+    }
+}
+
+/// Performance cores, on macOS with Apple silicon (`hw.perflevel0` is the
+/// fastest level there). `None` where the system has one kind of core or
+/// does not say.
+#[cfg(target_os = "macos")]
+fn performance_cores() -> Option<usize> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, and `value` and `size` describe
+    // one c_int, which is what this key holds.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"hw.perflevel0.logicalcpu".as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && value > 0).then_some(value as usize)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn performance_cores() -> Option<usize> {
+    None
 }
 
 /// The pooling the GGUF declares for its architecture (`<arch>.pooling_type`),
@@ -478,12 +552,59 @@ mod device_tests {
         use llama_cpp_2::context::params::LlamaPoolingType;
 
         for (budget, seqs) in [(PER_SEQ * MAX_SEQ as u32, MAX_SEQ as u32), (QUERY_CTX, 1)] {
-            let params = context_params(budget, seqs, LlamaPoolingType::Mean);
+            let params = context_params(budget, seqs, LlamaPoolingType::Mean, 4);
             assert_eq!(params.n_ctx().unwrap().get(), budget);
             assert_eq!(params.n_seq_max(), seqs);
             assert_eq!(params.n_batch(), budget);
             // Non-causal attention requires the entire decode in one micro-batch.
             assert_eq!(params.n_ubatch(), budget);
+        }
+    }
+
+    /// A query is 10 to 30 tokens. Decoding it on every logical core (20 on
+    /// an M1 Ultra, four of them efficiency cores) made the threads spin at
+    /// each barrier: seconds per query on the CPU instead of milliseconds.
+    #[test]
+    fn the_query_context_decodes_on_few_threads() {
+        use llama_cpp_2::context::params::LlamaPoolingType;
+        let params = context_params(QUERY_CTX, 1, LlamaPoolingType::Mean, THREADS.query);
+        assert!(
+            params.n_threads_batch() <= 8,
+            "{}",
+            params.n_threads_batch()
+        );
+        assert!(params.n_threads() <= 8, "{}", params.n_threads());
+    }
+
+    /// The rule on the machines it was measured on, and at the edges.
+    #[test]
+    fn threads_leave_out_efficiency_cores_and_cap_the_query() {
+        let t = |query, batch| Threads { query, batch };
+        // M1 Ultra: 16 performance and 4 efficiency cores.
+        assert_eq!(Threads::for_cores(20, Some(16)), t(8, 16));
+        // Ryzen 5 PRO 4650G: 6 cores, 12 threads, all alike.
+        assert_eq!(Threads::for_cores(12, None), t(8, 12));
+        // Raspberry Pi 5, and a process held to fewer cores than the
+        // machine has performance cores.
+        assert_eq!(Threads::for_cores(4, None), t(4, 4));
+        assert_eq!(Threads::for_cores(4, Some(16)), t(4, 4));
+        assert_eq!(Threads::for_cores(1, None), t(1, 1));
+        assert_eq!(Threads::for_cores(0, Some(0)), t(1, 1));
+    }
+
+    /// On Apple silicon the system names the performance cores, and the
+    /// batch keeps to them. A virtual Mac may not name them; then every core
+    /// counts, as elsewhere.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_batch_keeps_to_the_performance_cores_the_system_names() {
+        let all = std::thread::available_parallelism().unwrap().get();
+        match performance_cores() {
+            Some(performance) => {
+                assert!((1..=all).contains(&performance), "{performance} of {all}");
+                assert_eq!(THREADS.batch as usize, performance);
+            }
+            None => assert_eq!(THREADS.batch as usize, all),
         }
     }
 
