@@ -116,11 +116,11 @@ pub fn update(corpus: &Corpus, opts: &IndexOptions) -> Result<IndexReport> {
             if existing.signature != meta.signature {
                 if !opts.quiet {
                     if existing.model_alias == meta.model_alias {
-                        // Same alias, new chunker, prompts or weights file:
+                        // Same alias, new chunker, prompts, pooling or weights file:
                         // naming the model twice read as a change that did
                         // not happen.
                         eprintln!(
-                            "index signature changed for {} (chunker, prompts or weights); \
+                            "index signature changed for {} (chunker, prompts, pooling or weights); \
                              rebuilding",
                             meta.model_alias
                         );

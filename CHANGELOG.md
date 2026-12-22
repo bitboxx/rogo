@@ -33,6 +33,17 @@ All notable changes to this project will be documented in this file.
   and name `--clean`, which would embed everything again: do not go back to
   an older rogo on an upgraded index without a copy of `.rogo/index.db`.
 
+### Fixed
+
+- `granite-gguf` and `bge-m3-gguf` pooled their vectors by the mean of all
+  tokens. Both models pool by their first ([CLS]) token, as their model cards
+  and GGUF files say. On `bench/multilingual`, rank 1 goes from 24/40 to 28/40
+  for granite and from 31/40 to 34/40 for bge-m3, the numbers the README
+  gives. An index built with either model before this fix has another
+  signature: a search refuses it and names `rogo --index`, which rebuilds it.
+  A model is now refused at load when its GGUF declares a pooling other than
+  the one in rogo's registry.
+
 ## 2.3.0 - 2026-12-22
 
 ### Added

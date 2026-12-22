@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pooling {
     Mean,
+    /// The first token's ([CLS]) state, for BERT-style encoders such as
+    /// granite and bge-m3.
+    Cls,
     /// Last token, for decoder models such as Qwen3-Embedding.
     Last,
 }
@@ -78,7 +81,7 @@ const GRANITE: ModelSpec = ModelSpec {
     file: "granite-embedding-278m-multilingual-Q8_0.gguf",
     dims: 768,
     context: 512,
-    pooling: Pooling::Mean,
+    pooling: Pooling::Cls,
     query_prefix: "",
     document_prefix: "",
     threshold: 0.55,
@@ -91,7 +94,7 @@ const BGE_M3: ModelSpec = ModelSpec {
     file: "bge-m3-Q8_0.gguf",
     dims: 1024,
     context: 8192,
-    pooling: Pooling::Mean,
+    pooling: Pooling::Cls,
     query_prefix: "",
     document_prefix: "",
     threshold: 0.35,
@@ -389,6 +392,7 @@ pub fn signature(spec: &ModelSpec) -> String {
     hasher.update(b"\0");
     hasher.update(match spec.pooling {
         Pooling::Mean => b"mean",
+        Pooling::Cls => b"cls",
         Pooling::Last => b"last",
     });
     hasher.update(b"\0");
@@ -669,6 +673,25 @@ mod signature_tests {
         let spec = resolve("gemma-q4").unwrap();
         let marker = weights_marker_with(spec, Some(std::ffi::OsStr::new("/nonexistent/x.gguf")));
         assert!(marker.unwrap().starts_with("override:/nonexistent/x.gguf"));
+    }
+
+    /// Pooling is part of what makes two vectors comparable: an index built
+    /// while granite and bge-m3 were pooled by mean must be rebuilt by
+    /// `--index` and refused by a search, not searched with CLS vectors.
+    #[test]
+    fn an_index_pooled_another_way_is_not_reused() {
+        for alias in ["granite-gguf", "bge-m3-gguf"] {
+            let spec = resolve(alias).unwrap();
+            let mean = ModelSpec {
+                pooling: Pooling::Mean,
+                ..spec.clone()
+            };
+            assert_ne!(
+                signature(&mean),
+                signature(spec),
+                "{alias}: an index of mean-pooled vectors would be searched with the registry's"
+            );
+        }
     }
 
     #[test]

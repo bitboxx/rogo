@@ -13,7 +13,8 @@
 //! is fastest for one short text from a cold start, which may well be the
 //! CPU (no Metal shader compilation); indexing runs on the GPU where there
 //! is one. One context sized for indexing batches, a small one for a single
-//! query, mean or last-token pooling, L2 normalisation. llama.cpp's own log
+//! query, the registry's pooling (mean, CLS or last token, checked against
+//! what the GGUF declares), L2 normalisation. llama.cpp's own log
 //! lines go to stderr or nowhere, never to stdout.
 //!
 //! `LlamaContext` borrows the model it decodes in and is neither `Send` nor
@@ -178,6 +179,7 @@ fn start_worker(
                     spec.dims
                 );
             }
+            check_pooling(spec, declared_pooling(&model))?;
 
             // llama.cpp splits `n_ctx` evenly across `n_seq_max` slots, so the
             // two are one decision: a chunk longer than `n_ctx / n_seq_max`
@@ -289,10 +291,47 @@ fn threads() -> i32 {
         .unwrap_or(1)
 }
 
+/// The pooling the GGUF declares for its architecture (`<arch>.pooling_type`),
+/// when it declares one.
+fn declared_pooling(
+    model: &llama_cpp_2::model::LlamaModel,
+) -> Option<llama_cpp_2::context::params::LlamaPoolingType> {
+    let arch = model.meta_val_str("general.architecture").ok()?;
+    let value = model
+        .meta_val_str(&format!("{arch}.pooling_type"))
+        .ok()?
+        .trim()
+        .parse::<i32>()
+        .ok()?;
+    Some(value.into())
+}
+
+/// A registry entry that pools other than its GGUF declares embeds every
+/// text wrong, and nothing downstream can tell: granite and bge-m3 ran with
+/// mean pooling for months although both declare CLS. Refuse it by name.
+/// A file that declares no pooling, or none of the three rogo uses, passes.
+fn check_pooling(
+    spec: &ModelSpec,
+    declared: Option<llama_cpp_2::context::params::LlamaPoolingType>,
+) -> Result<()> {
+    use llama_cpp_2::context::params::LlamaPoolingType::{Cls, Last, Mean};
+    let ours = pooling_of(spec);
+    match declared {
+        Some(declared @ (Mean | Cls | Last)) if declared != ours => Err(anyhow!(
+            "{} declares {declared:?} pooling but the registry pools {} by {ours:?}; \
+             its vectors would be wrong",
+            spec.file,
+            spec.alias
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn pooling_of(spec: &ModelSpec) -> llama_cpp_2::context::params::LlamaPoolingType {
     use llama_cpp_2::context::params::LlamaPoolingType;
     match spec.pooling {
         crate::models::Pooling::Mean => LlamaPoolingType::Mean,
+        crate::models::Pooling::Cls => LlamaPoolingType::Cls,
         crate::models::Pooling::Last => LlamaPoolingType::Last,
     }
 }
@@ -446,6 +485,61 @@ mod device_tests {
             // Non-causal attention requires the entire decode in one micro-batch.
             assert_eq!(params.n_ubatch(), budget);
         }
+    }
+
+    /// Every registry model pools the way its GGUF declares
+    /// (`<arch>.pooling_type`, read from each registry file on 22 Dec 2026;
+    /// each model card's `1_Pooling/config.json` says the same). granite and
+    /// bge-m3 are CLS models and were registered with mean pooling, which
+    /// cost granite four of the 40 bench queries.
+    #[test]
+    fn each_model_pools_the_way_its_gguf_declares() {
+        use llama_cpp_2::context::params::LlamaPoolingType::{Cls, Last, Mean};
+        for (alias, declared) in [
+            ("gemma-q4", Mean),
+            ("gemma-gguf", Mean),
+            ("granite-gguf", Cls),
+            ("bge-m3-gguf", Cls),
+            ("qwen3-gguf", Last),
+        ] {
+            let spec = crate::models::resolve(alias).unwrap();
+            assert_eq!(pooling_of(spec), declared, "{alias}");
+        }
+    }
+
+    /// The guard behind that table: a GGUF that declares another pooling
+    /// than the registry's is refused by name; one that declares nothing,
+    /// or a pooling rogo does not use, loads.
+    #[test]
+    fn a_gguf_that_pools_otherwise_is_refused() {
+        use llama_cpp_2::context::params::LlamaPoolingType as P;
+        let granite = crate::models::resolve("granite-gguf").unwrap();
+        let err = check_pooling(granite, Some(P::Mean))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(granite.file), "{err}");
+        assert!(err.contains("Cls"), "{err}");
+        for declared in [P::Cls, P::Unspecified, P::None, P::Rank] {
+            check_pooling(granite, Some(declared)).unwrap();
+        }
+        check_pooling(granite, None).unwrap();
+    }
+
+    /// The guard reads the real file: the default model's GGUF declares mean
+    /// pooling. Without this a key that moved would leave the guard silent.
+    #[test]
+    #[ignore = "e2e: loads the default model; run with --include-ignored"]
+    fn the_default_gguf_declares_its_pooling() {
+        let spec = crate::models::resolve(crate::models::DEFAULT_ALIAS).unwrap();
+        let backend = BACKEND.as_ref().unwrap();
+        let params = llama_cpp_2::model::params::LlamaModelParams::default().with_n_gpu_layers(0);
+        let model = llama_cpp_2::model::LlamaModel::load_from_file(
+            backend,
+            crate::models::gguf_path(spec).unwrap(),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(declared_pooling(&model), Some(pooling_of(spec)));
     }
 
     /// The cache is keyed by alias and device: a second load with another
