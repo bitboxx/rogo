@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 2.3.1 - 2026-12-22
 
 ### Fixed
 
@@ -23,6 +23,12 @@ All notable changes to this project will be documented in this file.
   signature: a search refuses it and names `rogo --index`, which rebuilds it.
   A model is now refused at load when its GGUF declares a pooling other than
   the one in rogo's registry.
+
+### Documentation
+
+- The README has a "System requirements" section: what the release binaries
+  need to start, how much memory and disk rogo takes, and what indexing and
+  search cost with and without a GPU, measured.
 
 ## 2.3.0 - 2026-12-22
 
