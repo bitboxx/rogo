@@ -7,6 +7,67 @@ text and path), and semantic ranking (embedding similarity), plus a hybrid
 mode that fuses the two ranked lists. A document in one language can be found
 with a query in another.
 
+## System requirements
+
+| | |
+|---|---|
+| System | macOS 11 or later. Linux on x86_64 or aarch64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40). Windows on x86_64. |
+| Memory | 1 GB free. Indexing peaks at 0.65 GB and the query daemon holds 0.4 GB. |
+| Disk | 16 to 54 MB for the binary, 278 MB for the default model, and an index about as large as the indexed text. |
+| GPU | Optional. It shortens the first index a lot; search does not need it. |
+| Network | Only to download the model on first use. |
+
+The Linux and Windows binaries from the releases page are built with Vulkan
+and need a Vulkan loader to start, `libvulkan.so.1` on Linux and
+`vulkan-1.dll` on Windows. Any GPU driver installs one. A machine with a
+loader but no usable GPU falls back to the CPU on its own. A machine with no
+Vulkan loader at all cannot run these binaries; build from source with
+`--no-default-features` for a CPU-only binary. The Linux binaries also load
+`libgomp.so.1` and `libstdc++.so.6`; on Debian and Ubuntu the three packages
+are `libvulkan1`, `libgomp1` and `libstdc++6`. They are built on Ubuntu 24.04,
+which is where the glibc floor comes from; on an older Linux, build from
+source. The Windows binary also loads `MSVCP140.dll`, `VCRUNTIME140.dll` and
+`VCOMP140.dll`, which the Microsoft Visual C++ Redistributable installs. macOS
+needs nothing beyond the system and uses the GPU through Metal.
+
+What to expect with the default model, measured in December 2026 on notes
+built from `bench/multilingual`: Markdown in five languages, 8 KB and 2.7
+chunks per note on average.
+
+| | Apple M1 Ultra, GPU | Ryzen 5 PRO 4650G, 6 cores, no GPU |
+|---|---:|---:|
+| Indexing rate | 36 chunks/s | 2.0 chunks/s |
+| First index of 1,000 notes | 1.2 min | 23 min |
+| First index of 10,000 notes | 12 min | 3.8 h |
+| Memory at the peak of indexing | 0.65 GB | 0.63 GB |
+| First search of a session | 0.33 s | 0.34 s |
+| Later searches, `--hybrid` | 37 ms | 39 ms |
+| Memory of the query daemon | 0.43 GB | 0.41 GB |
+
+- The Mac indexed 3,000 notes (7,884 chunks) and the Ryzen 500 notes (1,352
+  chunks), one run each; the rows for 1,000 and 10,000 notes are scaled from
+  those runs. Search times are the median of 120 searches on the index of
+  1,352 chunks.
+- Only the first index embeds every file. A later `--index` embeds the files
+  that changed.
+- Without a GPU the rate follows the cores: 0.7 chunks/s on two cores of the
+  same Ryzen and 1.3 on four. A Raspberry Pi 5 (4 cores), on a sample of 25
+  chunks, indexed 0.25 chunks/s, which is 3 hours for 1,000 of these notes,
+  and answered a later search in 0.12 s.
+- 0.28 GB of each memory figure is the model file, mapped from disk:
+  processes share it and the system can drop it. On the Ryzen, under a limit
+  of 0.4 GB with no swap, an index of 25 chunks still completed, 8% slower;
+  under 0.27 GB the system stopped it. Search kept its speed down to 0.2 GB.
+  Indexing also holds the text of the files it embeds in that run.
+- The index takes 3.4 to 3.8 KB per chunk, 9 to 10 MB per 1,000 of these
+  notes, in `.rogo` inside the indexed directory. The model is cached in
+  `~/.cache/rogo/models`.
+- A search reads every vector, so its time grows with the index: 25 ms at 40
+  chunks, 37 ms at 1,352 and 82 ms at 7,884 on the Mac.
+
+The generator behind [enrichment terms](#enrichment-terms) is a program that
+you bring. Its needs are its own; rogo needs none of them.
+
 ## Install
 
 With Homebrew, on macOS or Linux:
@@ -50,14 +111,10 @@ this repository:
 gh attestation verify rogo-2.2.0-aarch64-apple-darwin.tar.gz --repo bitboxx/rogo
 ```
 
-Runtime needs: the Linux and Windows binaries are built with Vulkan and need a
-Vulkan loader to start, `libvulkan.so.1` on Linux and `vulkan-1.dll` on
-Windows. Any GPU driver installs one. A machine with a loader but no usable
-GPU falls back to the CPU on its own. A machine with no Vulkan loader at all
-cannot run these binaries; build from source with `--no-default-features` for
-a CPU-only binary. macOS needs nothing beyond the system, but a binary
-downloaded with a browser is quarantined: run `xattr -d com.apple.quarantine rogo`
-once before the first start. Homebrew and cargo installs need no such step.
+On macOS a binary downloaded with a browser is quarantined: run
+`xattr -d com.apple.quarantine rogo` once before the first start. Homebrew and
+cargo installs need no such step. What the binaries need to run is under
+[System requirements](#system-requirements).
 
 To build from source, the cargo features:
 
